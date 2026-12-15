@@ -15,6 +15,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+for _stream in (sys.stdout, sys.stderr):  # Windows 非终端下默认 cp1252，打中文会崩
+    try:
+        if not _stream.isatty():
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 
 def run(cmd: list[str]) -> None:
     print("$", " ".join(cmd))

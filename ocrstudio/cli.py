@@ -13,6 +13,27 @@ from .pipeline import IMAGE_SUFFIXES, PDF_SUFFIXES, process_file
 SUPPORTED = IMAGE_SUFFIXES | PDF_SUFFIXES
 
 
+def _ensure_utf8_stdout() -> None:
+    """输出被重定向时（CI、日志、管道）强制 UTF-8。
+
+    Windows 上 Python 的标准输出在非终端场景默认走区域编码（如 cp1252），
+    打印中文会直接 UnicodeEncodeError 崩掉——这在中文 Windows 的
+    计划任务、日志重定向里同样会踩到，所以在入口统一兜住。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        if getattr(stream, "isatty", lambda: True)():
+            continue
+        enc = (getattr(stream, "encoding", "") or "").replace("-", "").lower()
+        if enc in {"utf8", "utf-8"}:
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except Exception:
+            pass
+
+
 def _collect(targets: list[str]) -> list[Path]:
     files: list[Path] = []
     for target in targets:
@@ -51,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdout()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "serve":
         from .server import run_server

@@ -21,6 +21,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if not _stream.isatty():
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 from ocrstudio.config import Settings  # noqa: E402
 from ocrstudio.pipeline import process_file  # noqa: E402
 from ocrstudio.watch import ClipboardWatcher, copy_text  # noqa: E402
