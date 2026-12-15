@@ -46,6 +46,16 @@
 - **版面重建**：自动识别双栏排版、表格行、标题与段落边界，不是简单按坐标拼接；表格区域会单独按行列输出，不会被"分栏"逻辑切碎。
 - **隐私**：默认只监听 `127.0.0.1`，不上传、不埋点、不联网校验授权。
 
+## 下载（免安装）
+
+不想装 Python 的直接下载现成版本：[Releases](https://github.com/AI-ZH/local-ocr-studio/releases)
+
+- `ocrstudio-windows.zip` → 解压得到 `ocrstudio.exe`，双击即打开本地界面（首次启动会解压自身，稍慢几秒）
+- `ocrstudio-linux.zip` → 解压 `chmod +x ocrstudio` 后运行
+
+单文件里已经含 OCR 模型，**不需要联网、不需要装 Python**，拷进内网机器也能直接用。
+Windows 版由 GitHub Actions 在真实 Windows 上构建并跑过一次识别冒烟测试。
+
 ## 快速开始
 
 ```bash
