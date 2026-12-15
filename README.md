@@ -3,7 +3,7 @@
 **完全离线的图片 / PDF 文字识别工具。** 上传图片或 PDF，得到「双层 PDF」和「文字可以选中复制的图片」，
 支持手写体，CPU 即可跑，文件不出本机。
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](https://www.python.org/)
 [![Engine](https://img.shields.io/badge/engine-PP--OCRv6%20%C2%B7%20ONNX-16a34a.svg)](#技术选型)
 [![Offline](https://img.shields.io/badge/network-not%20required-success.svg)](#真的离线吗)
@@ -176,12 +176,13 @@ export OCRSTUDIO_PDF_FONT="/System/Library/Fonts/Supplemental/Songti.ttc"
 
 ## 开源协议
 
-本项目采用 **Apache License 2.0**。
+本项目采用 **MIT License**：随便用，商用、闭源集成、修改、再分发都行，只要保留版权声明与许可文本。
 
-为什么不是 MIT / AGPL，以及依赖链上的协议陷阱（尤其是 PyMuPDF 的 AGPL、模型权重的独立许可），
-详见 [docs/为什么选择-Apache-2.0.md](docs/为什么选择-Apache-2.0.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+一句实话：MIT **不含专利条款**，即作者未就代码涉及的专利作出任何授权或承诺。如果你的场景对专利风险敏感
+（大型企业采购、需要法务背书），建议先做一次专利检索，或改用 Apache-2.0——取舍分析见
+[docs/为什么选择-MIT.md](docs/为什么选择-MIT.md)。
 
-使用本项目即表示你同时遵守其中列出的第三方组件许可。
+依赖与模型权重有各自的许可，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；使用本项目即表示同时遵守这些许可。
 
 ## 致谢
 
