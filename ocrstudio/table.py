@@ -33,6 +33,8 @@ class Table:
     y1: float
     # 每列的左右边界，用于判断"下一页的表和这一页的是不是同一张"（跨页拼接）
     cols: list[tuple[float, float]] = field(default_factory=list)
+    # 合并单元格：(起始行, 起始列, 跨行数, 跨列数)，行列均从 1 开始
+    merges: list[tuple[int, int, int, int]] = field(default_factory=list)
 
     @property
     def n_rows(self) -> int:
@@ -49,6 +51,7 @@ class Table:
             "cols_count": self.n_cols,
             "bbox": [round(self.x0, 1), round(self.y0, 1), round(self.x1, 1), round(self.y1, 1)],
             "cols": [[round(a, 1), round(b, 1)] for a, b in self.cols],
+            "merges": [list(m) for m in self.merges],
         }
 
 
@@ -92,35 +95,40 @@ def _line_text(boxes: list[TextBox]) -> str:
 def _column_bands(
     rows: list[list[TextBox]], x_lo: float, x_hi: float, unit: float
 ) -> list[tuple[float, float]]:
-    """用纵向空白投影切出列区间：表格的列之间一定有贯穿整块的空白带。
+    """用纵向空白投影切出列区间：一条竖带只要没有任何框盖住，就是列间隙。
 
-    按"行覆盖数"统计而不是"框个数"：只要某条竖带在多数行里是空的，就算列间隙。
-    这样即使块里混进一行横跨多列的标题（或备注），也不会把整张表的列切没了。
+    统计时把**明显偏宽的框**排除掉——那种框要么是跨列合并的表头（"金额"横跨两列），
+    要么是块里混进来的标题。它们的覆盖会填满真实的列间隙，把整张表的列切没。
+    排除之后用严格判据（覆盖数为 0 才算间隙），这样"某一列只有几行有字"（比如合并了
+    单元格的类别列）不会被误判成间隙，列也就不会丢。
     """
+    boxes = [b for row in rows for b in row]
+    if not boxes:
+        return []
+    widths = sorted(b.x1 - b.x0 for b in boxes)
+    median_w = widths[len(widths) // 2]
+    wide_limit = max(1.6 * median_w, 0.9 * unit)
+
     width = max(1.0, x_hi - x_lo)
     bin_w = max(1.5, unit / 16.0)
     n_bins = max(1, int(width / bin_w) + 1)
     cover = [0] * n_bins
-    n_rows = max(1, len(rows))
 
     def idx(x: float) -> int:
         return max(0, min(n_bins - 1, int((x - x_lo) / bin_w)))
 
-    for row in rows:
-        touched: set[int] = set()
-        for box in row:
-            touched.update(range(idx(box.x0), idx(box.x1) + 1))
-        for i in touched:
+    for box in boxes:
+        if (box.x1 - box.x0) > wide_limit:
+            continue  # 跨列合并单元格 / 标题，不参与列间隙统计
+        for i in range(idx(box.x0), idx(box.x1) + 1):
             cover[i] += 1
 
-    # 覆盖行数少于 60% 的竖带视为间隙（容忍跨列的标题行、单元格内换行）
-    limit = max(1, int(round(0.6 * n_rows)))
     # 量化会把间隙两头各吃掉不到一个 bin，阈值减 1 作为容差
     min_gap_bins = max(2, int(max(5.0, 0.45 * unit) / bin_w) - 1)
     bands: list[tuple[float, float]] = []
     run_start = None
     for i, c in enumerate(cover):
-        if c < limit:
+        if c == 0:
             run_start = i if run_start is None else run_start
             continue
         if run_start is not None:
@@ -130,7 +138,6 @@ def _column_bands(
 
     if not bands:
         return []
-    # 由空白带反推列区间
     cols: list[tuple[float, float]] = []
     left = x_lo
     for g0, g1 in bands:
@@ -143,7 +150,17 @@ def _column_bands(
 
 
 def _assign(box: TextBox, cols: list[tuple[float, float]]) -> int | None:
-    """按水平重叠面积把文本框归到某一列。"""
+    """把文本框归到某一列。
+
+    跨列的合并单元格归到**最左边**被它盖住的列：合并判据是"这个格子盖住了右邻列、
+    且右邻列是空的"，按重叠面积归到偏右的列，方向就反了。
+    """
+    for i, (c0, c1) in enumerate(cols):
+        span = max(1e-6, c1 - c0)
+        overlap = max(0.0, min(box.x1, c1) - max(box.x0, c0))
+        if overlap / span >= 0.55:
+            return i
+
     best, best_overlap = None, 0.0
     for i, (c0, c1) in enumerate(cols):
         overlap = min(box.x1, c1) - max(box.x0, c0)
@@ -155,39 +172,317 @@ def _assign(box: TextBox, cols: list[tuple[float, float]]) -> int | None:
     return best
 
 
+def _table_rows(boxes: list[TextBox], unit: float) -> list[tuple[list[TextBox], float, float]]:
+    """表格用的行聚类：普通框按中心点归行，明显偏高的框不参与聚类。
+
+    通用版面重建的 group_lines 是按纵向重叠做传递聚类的——一个竖跨两行的合并单元格
+    会把这两行连成一行，行列结构就全错了。表格这里单独处理：高框先挂到与它纵向
+    范围相交的第一行，它"跨了几行"由后面的几何判据算出来。
+    """
+    rows: list[dict] = []
+    for box in sorted(boxes, key=lambda b: b.cy):
+        tall = (box.y1 - box.y0) > 1.5 * unit
+        target = None
+        if not tall:
+            for row in rows:
+                if abs(row["cy"] - box.cy) <= 0.55 * unit:
+                    target = row
+                    break
+        else:
+            for row in rows:
+                if box.y0 - 2 <= row["cy"] <= box.y1 + 2:
+                    target = row
+                    break
+        if target is None:
+            rows.append({"boxes": [box], "cy": box.cy})
+        else:
+            target["boxes"].append(box)
+            if not tall:
+                target["cy"] = median([b.cy for b in target["boxes"]])
+    rows.sort(key=lambda r: r["cy"])
+    return [
+        (sorted(r["boxes"], key=lambda b: b.x0), min(b.y0 for b in r["boxes"]), max(b.y1 for b in r["boxes"]))
+        for r in rows
+    ]
+
+
+def _covers(lo: float, hi: float, band: tuple[float, float], ratio: float = 0.55) -> bool:
+    """这段区间是否占满某个行/列区间（≥55% 即认为跨过了它）。"""
+    b0, b1 = band
+    span = max(1e-6, b1 - b0)
+    inter = max(0.0, min(hi, b1) - max(lo, b0))
+    return inter / span >= ratio
+
+
+def _detect_merges(
+    grid: list[list[list[TextBox]]],
+    row_bands: list[tuple[float, float]],
+    col_bands: list[tuple[float, float]],
+) -> list[tuple[int, int, int, int]]:
+    """推断合并单元格（1 基的 行,列,跨行,跨列）。
+
+    只用一条硬证据：**文本框本身跨过了相邻格**——横向盖住了右边一列、且那列是空的，
+    就说明跨列；纵向同理。这条判据能覆盖"表头里'金额'横跨单价+金额两列"这类真实场景。
+
+    为什么不再加"文字居中于合并区域"的推断：实测在真实 PDF 上假阳性很高
+    （某格碰巧居中、或跨行合并的文字落点偏移，就会造出错误合并，把数据挪错行）。
+    错误合并比不合并更糟，所以这里宁可漏。**已知限制**：合并单元格的文字只有一行高、
+    且垂直居中时（很常见），不会还原成合并区域，值落在它所在的那一行。
+
+    两个方向都要求被盖住的格子确实是空的。
+    """
+    cells: dict[tuple[int, int], tuple[float, float, float, float]] = {}
+    for i, slots in enumerate(grid):
+        for j, slot in enumerate(slots):
+            if not slot:
+                continue
+            cells[(i, j)] = (
+                min(b.x0 for b in slot),
+                min(b.y0 for b in slot),
+                max(b.x1 for b in slot),
+                max(b.y1 for b in slot),
+            )
+
+    merges: list[tuple[int, int, int, int]] = []
+    for (i, j), (x0, y0, x1, y1) in sorted(cells.items()):
+        colspan = 1
+        while (
+            j + colspan < len(col_bands)
+            and _covers(x0, x1, col_bands[j + colspan])
+            and (i, j + colspan) not in cells
+        ):
+            colspan += 1
+
+        rowspan = 1
+        while (
+            i + rowspan < len(row_bands)
+            and _covers(y0, y1, row_bands[i + rowspan])
+            and all((i + rowspan, jj) not in cells for jj in range(j, j + colspan))
+        ):
+            rowspan += 1
+
+        if colspan > 1 or rowspan > 1:
+            merges.append((i + 1, j + 1, rowspan, colspan))
+    return merges
+
+
+# ---------------------------------------------------------------------- #
+# 有框线的表：直接读网格线，行列和合并单元格都是"数出来的"，不靠猜
+# ---------------------------------------------------------------------- #
+def _peaks(profile, thresh: float) -> list[float]:
+    """把一维投影里连续超过阈值的区间压成中心坐标。"""
+    out: list[float] = []
+    start = None
+    for i, v in enumerate(profile):
+        if v > thresh:
+            if start is None:
+                start = i
+        elif start is not None:
+            out.append((start + i - 1) / 2.0)
+            start = None
+    if start is not None:
+        out.append((start + len(profile) - 1) / 2.0)
+    # 相邻过近的线合并（粗线会被切出两条）
+    merged: list[float] = []
+    for v in out:
+        if merged and v - merged[-1] < 6:
+            merged[-1] = (merged[-1] + v) / 2.0
+        else:
+            merged.append(v)
+    return merged
+
+
+def _segment_on(mask, axis: str, pos: float, lo: float, hi: float) -> bool:
+    """线段 (axis 方向固定) 在 [lo, hi] 区间上是否真的画着线。"""
+    import numpy as np
+
+    h, w = mask.shape
+    if hi - lo < 4:
+        return False
+    if axis == "h":
+        y0, y1 = max(0, int(pos) - 2), min(h, int(pos) + 3)
+        x0, x1 = max(0, int(lo) + 2), min(w, int(hi) - 2)
+        if y1 <= y0 or x1 <= x0:
+            return False
+        band = mask[y0:y1, x0:x1]
+        return float((band.max(axis=0) > 0).mean()) > 0.6
+    x0, x1 = max(0, int(pos) - 2), min(w, int(pos) + 3)
+    y0, y1 = max(0, int(lo) + 2), min(h, int(hi) - 2)
+    if y1 <= y0 or x1 <= x0:
+        return False
+    band = mask[y0:y1, x0:x1]
+    return float((band.max(axis=1) > 0).mean()) > 0.6
+
+
+def _grid_tables(boxes: list[TextBox], image) -> list[Table]:
+    """基于框线还原表格：能准确拿到合并单元格（跨行/跨列）。"""
+    import cv2
+    import numpy as np
+
+    gray = np.asarray(image.convert("L"))
+    h, w = gray.shape
+    if h < 80 or w < 80:
+        return []
+    bw = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 12
+    )
+    hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(24, w // 28), 1))
+    vk = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(24, h // 28)))
+    hlines = cv2.morphologyEx(bw, cv2.MORPH_OPEN, hk)
+    vlines = cv2.morphologyEx(bw, cv2.MORPH_OPEN, vk)
+
+    ys = _peaks((hlines > 0).sum(axis=1), max(30, w * 0.12))
+    xs = _peaks((vlines > 0).sum(axis=0), max(20, h * 0.05))
+    if len(ys) < 3 or len(xs) < 3:
+        return []
+
+    n_row, n_col = len(ys) - 1, len(xs) - 1
+    if n_row * n_col > 4000:
+        return []
+
+    # 并查集：右邻/下邻之间的那条线不存在 => 两个格子其实是同一个合并单元格
+    parent = list(range(n_row * n_col))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(n_row):
+        for j in range(n_col):
+            idx = i * n_col + j
+            if j + 1 < n_col and not _segment_on(vlines, "v", xs[j + 1], ys[i], ys[i + 1]):
+                union(idx, idx + 1)
+            if i + 1 < n_row and not _segment_on(hlines, "h", ys[i + 1], xs[j], xs[j + 1]):
+                union(idx, idx + n_col)
+
+    groups: dict[int, list[int]] = {}
+    for idx in range(n_row * n_col):
+        groups.setdefault(find(idx), []).append(idx)
+
+    # 每个合并块的矩形 + 文字
+    cells_rect = {}
+    for root, members in groups.items():
+        rows_i = [m // n_col for m in members]
+        cols_j = [m % n_col for m in members]
+        i0, i1 = min(rows_i), max(rows_i) + 1
+        j0, j1 = min(cols_j), max(cols_j) + 1
+        cells_rect[root] = (i0, j0, i1 - i0, j1 - j0)
+
+    grid = [["" for _ in range(n_col)] for _ in range(n_row)]
+    merges = []
+    for root, (i0, j0, rs, cs) in cells_rect.items():
+        y0, y1, x0, x1 = ys[i0], ys[i0 + rs], xs[j0], xs[j0 + cs]
+        texts = [
+            b
+            for b in boxes
+            if x0 - 2 <= (b.x0 + b.x1) / 2 <= x1 + 2 and y0 - 2 <= (b.y0 + b.y1) / 2 <= y1 + 2
+        ]
+        texts.sort(key=lambda b: (round(b.cy / 6), b.x0))
+        grid[i0][j0] = "\n".join(t.text for t in texts) if texts else ""
+        if rs > 1 or cs > 1:
+            merges.append((i0 + 1, j0 + 1, rs, cs))
+
+    # 去掉整行/整列都没字的（表格外的空网格）
+    keep_rows = [i for i in range(n_row) if any(grid[i])]
+    keep_cols = [j for j in range(n_col) if any(grid[i][j] for i in range(n_row))]
+    if len(keep_rows) < MIN_ROWS or len(keep_cols) < MIN_COLS:
+        return []
+
+    row_map = {old: new for new, old in enumerate(keep_rows)}
+    col_map = {old: new for new, old in enumerate(keep_cols)}
+
+    def remap_span(start: int, length: int, mapping: dict[int, int]) -> tuple[int, int] | None:
+        idxs = [k for k in range(start, start + length) if k in mapping]
+        if not idxs:
+            return None
+        new_start = min(mapping[k] for k in idxs)
+        new_len = max(mapping[k] for k in idxs) - new_start + 1
+        return new_start + 1, new_len
+
+    rows = [[grid[i][j] for j in keep_cols] for i in keep_rows]
+    new_merges = []
+    for (r0, c0, rs, cs) in merges:
+        rspan = remap_span(r0 - 1, rs, row_map)
+        cspan = remap_span(c0 - 1, cs, col_map)
+        if not rspan or not cspan:
+            continue
+        if rspan[1] == 1 and cspan[1] == 1:
+            continue
+        new_merges.append((rspan[0], cspan[0], rspan[1], cspan[1]))
+
+    # 网格真的画在图上，就已经是很强的证据；只要求有一定数量的文字，
+    # 不去要求"多数行有两个以上格子"（合并单元格多的表天然不满足）。
+    text_cells = sum(1 for r in rows for c in r if c)
+    if text_cells < 3:
+        return []
+
+    return [
+        Table(
+            rows=rows,
+            x0=xs[keep_cols[0]],
+            x1=xs[keep_cols[-1] + 1],
+            y0=ys[keep_rows[0]],
+            y1=ys[keep_rows[-1] + 1],
+            cols=[(xs[j], xs[j + 1]) for j in keep_cols],
+            merges=sorted(set(new_merges)),
+        )
+    ]
+
+
 def detect_tables(
     boxes: list[TextBox],
     page_w: float,
     page_h: float,
     min_rows: int = MIN_ROWS,
     min_cols: int = MIN_COLS,
+    image=None,
 ) -> list[Table]:
-    """从一页的文本框里抽出所有表格。"""
-    lines = group_lines(boxes)
-    if len(lines) < min_rows:
-        return []
+    """从一页的文本框里抽出所有表格。
 
-    heights = [l.height for l in lines]
+    给了 `image`（渲染出来的页面图）时，先尝试按框线还原——这种方式能准确
+    识别合并单元格；图上没有明显框线时再退回纯文本框的启发式切分。
+    """
+    if not boxes:
+        return []
+    if image is not None:
+        try:
+            grid_tables = _grid_tables(boxes, image)
+        except Exception:  # 框线识别失败就退回启发式
+            grid_tables = []
+        if grid_tables:
+            return grid_tables
+    heights = [b.y1 - b.y0 for b in boxes]
     unit = median(heights) if heights else 12.0
 
+    grid_rows = _table_rows(boxes, unit)
+    if len(grid_rows) < min_rows:
+        return []
+
     # 候选表行：一行里有 ≥2 个文本框（表格的一个单元格通常是一个框）
-    candidates = [l for l in lines if len(l.boxes) >= min_cols]
+    candidates = [r for r in grid_rows if len(r[0]) >= min_cols]
     if len(candidates) < min_rows:
         return []
 
-    # 连续候选行聚成块
-    blocks: list[list[Line]] = []
-    current: list[Line] = []
-    for line in candidates:
+    # 连续候选行聚成块，元素是 (boxes, y0, y1)
+    blocks: list[list[tuple[list[TextBox], float, float]]] = []
+    current: list[tuple[list[TextBox], float, float]] = []
+    for row in candidates:
         if not current:
-            current = [line]
+            current = [row]
             continue
-        gap = line.y0 - current[-1].y1
+        gap = row[1] - current[-1][2]
         if gap > 3.2 * unit or gap < -unit:
             blocks.append(current)
-            current = [line]
+            current = [row]
         else:
-            current.append(line)
+            current.append(row)
     if current:
         blocks.append(current)
 
@@ -195,28 +490,67 @@ def detect_tables(
     for block in blocks:
         if len(block) < min_rows:
             continue
-        block_boxes = [b for line in block for b in line.boxes]
+        # 列切分要看"块范围内的所有行"，而不只是候选行：单个格子的行（合并单元格里的文字）
+        # 虽然不满足候选条件，但它的位置决定了最左/最右列到底从哪开始。
+        top_y, bottom_y = block[0][1], block[-1][2]
+        rows_for_cols = [
+            r[0] for r in grid_rows if r[1] >= top_y - 2 and r[2] <= bottom_y + 2
+        ] or [row[0] for row in block]
+        block_boxes = [b for row in rows_for_cols for b in row]
         x_lo = min(b.x0 for b in block_boxes)
         x_hi = max(b.x1 for b in block_boxes)
-        cols = _column_bands([line.boxes for line in block], x_lo, x_hi, unit)
+        cols = _column_bands(rows_for_cols, x_lo, x_hi, unit)
         if len(cols) < min_cols:
             continue
 
         grid: list[list[list[TextBox]]] = []
-        for line in block:
+        for row in block:
             slots: list[list[TextBox]] = [[] for _ in cols]
-            for box in sorted(line.boxes, key=lambda b: b.x0):
+            for box in sorted(row[0], key=lambda b: b.x0):
                 idx = _assign(box, cols)
                 if idx is not None:
                     slots[idx].append(box)
             grid.append(slots)
 
         rows: list[list[str]] = []
-        for slots in grid:
-            rows.append([_line_text(slot) for slot in slots])
-        rows = [r for r in rows if any(r)]
+        kept_grid: list[list[list[TextBox]]] = []
+        kept_bands: list[tuple[float, float]] = []
+        for slots, row_src in zip(grid, block):
+            row = [_line_text(slot) for slot in slots]
+            if not any(row):
+                continue
+            rows.append(row)
+            kept_grid.append(slots)
+            kept_bands.append((row_src[1], row_src[2]))
         if len(rows) < min_rows:
             continue
+
+        # 合并单元格里的文字常常"浮"在几行中间，单独成行、不满足候选行条件，
+        # 会被漏掉。把表格范围内没被任何格子用到的框按最近行补回去，避免丢数据。
+        used = {id(b) for g in kept_grid for slot in g for b in slot}
+        x_left, x_right = cols[0][0], cols[-1][1]
+        y_top, y_bottom = kept_bands[0][0], kept_bands[-1][1]
+        for extra in sorted(boxes, key=lambda b: b.cy):
+            if id(extra) in used:
+                continue
+            if not (x_left - 2 <= extra.cx <= x_right + 2 and y_top - 2 <= extra.cy <= y_bottom + 2):
+                continue
+            gaps = []
+            for i, (ry0, ry1) in enumerate(kept_bands):
+                gap = 0.0 if ry0 <= extra.cy <= ry1 else min(abs(extra.cy - ry0), abs(extra.cy - ry1))
+                gaps.append((gap, i))
+            gaps.sort()
+            nearest, nearest_i = gaps[0]
+            if nearest > unit:
+                continue
+            # 并列时取靠上的那一行：合并单元格的文字居中，值应落在首行
+            best_i = min(i for gap, i in gaps if gap <= nearest + 0.25 * unit)
+            col = _assign(extra, cols)
+            if col is None or kept_grid[best_i][col]:
+                continue
+            kept_grid[best_i][col] = [extra]
+            rows[best_i][col] = _line_text(kept_grid[best_i][col])
+
         filled = sum(1 for r in rows if sum(1 for c in r if c) >= min_cols)
         if filled < min_rows or filled / len(rows) < 0.6:
             continue
@@ -225,16 +559,23 @@ def detect_tables(
         keep = [i for i in range(len(cols)) if any(r[i] for r in rows)]
         if len(keep) < min_cols:
             continue
+        remap1 = {old + 1: new + 1 for new, old in enumerate(keep)}
         rows = [[r[i] for i in keep] for r in rows]
+        merges = [
+            (r, remap1[c], rs, cs)
+            for (r, c, rs, cs) in _detect_merges(kept_grid, kept_bands, cols)
+            if c in remap1 and all((c + k) in remap1 for k in range(cs)) and r + rs - 1 <= len(rows)
+        ]
 
         tables.append(
             Table(
                 rows=rows,
                 x0=cols[keep[0]][0],
                 x1=cols[keep[-1]][1],
-                y0=block[0].y0,
-                y1=block[-1].y1,
+                y0=block[0][1],
+                y1=block[-1][2],
                 cols=[tuple(cols[i]) for i in keep],
+                merges=sorted(merges),
             )
         )
     return tables
@@ -270,6 +611,29 @@ def write_xlsx(tables: list[Table], out_path, sheet_prefix: str = "表") -> bool
                 cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
                 if r == 1:
                     cell.font = Font(bold=True)
+        for (r0, c0, rowspan, colspan) in getattr(table, "merges", []) or []:
+            if rowspan == 1 and colspan == 1:
+                continue
+            anchor = ws.cell(row=r0, column=c0)
+            if not anchor.value:
+                for rr in range(r0, r0 + rowspan):
+                    for cc in range(c0, c0 + colspan):
+                        cell = ws.cell(row=rr, column=cc)
+                        if cell.value:
+                            anchor.value = cell.value
+                            cell.value = None
+                            break
+                    if anchor.value:
+                        break
+            try:
+                ws.merge_cells(
+                    start_row=r0,
+                    start_column=c0,
+                    end_row=r0 + rowspan - 1,
+                    end_column=c0 + colspan - 1,
+                )
+            except Exception:
+                continue  # 坐标异常时跳过这一处合并，不影响其它单元格
         # 列宽按内容长度估算（中文算 2）
         for c in range(1, table.n_cols + 1):
             longest = max((_display_width(str(row[c - 1])) for row in table.rows if c - 1 < len(row)), default=4)

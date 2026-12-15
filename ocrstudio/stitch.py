@@ -47,6 +47,7 @@ class StitchedTable:
     rows: list[list[str]]
     pages: list[int] = field(default_factory=list)   # 1 起的页码
     parts: int = 1
+    merges: list[tuple[int, int, int, int]] = field(default_factory=list)
 
     @property
     def n_rows(self) -> int:
@@ -71,6 +72,7 @@ class StitchedTable:
             "rows_count": self.n_rows,
             "cols_count": self.n_cols,
             "rows": self.rows,
+            "merges": [list(m) for m in self.merges],
         }
 
 
@@ -175,16 +177,34 @@ def stitch_pages(pages: list) -> list[StitchedTable]:
                 and _continues(prev_table, prev_page, table, page)
             ):
                 body = rows
+                offset = len(current.rows)
+                drop_header = 0
                 head = current.rows[0] if current.rows else []
                 if head and _header_similar(head, body[0]):
                     body = body[1:]
+                    drop_header = 1
+                before = len(current.rows)
                 current.rows.extend(_unique(body))
+                added = len(current.rows) - before
+                # 合并单元格跟着行号平移；落在被丢掉的分页标题行上的合并直接放弃
+                for (r0, c0, rowspan, colspan) in getattr(table, "merges", []) or []:
+                    if r0 <= drop_header:
+                        continue
+                    new_r = offset + (r0 - drop_header) - 1 + 1
+                    if 1 <= new_r <= len(current.rows):
+                        current.merges.append((new_r, c0, min(rowspan, len(current.rows) - new_r + 1), colspan))
                 current.pages.append(page.index + 1)
                 current.parts += 1
                 merged = True
+                _ = added
 
             if not merged:
-                current = StitchedTable(rows=list(rows), pages=[page.index + 1], parts=1)
+                current = StitchedTable(
+                    rows=list(rows),
+                    pages=[page.index + 1],
+                    parts=1,
+                    merges=[m for m in (getattr(table, "merges", []) or []) if m[0] <= len(rows)],
+                )
                 result.append(current)
 
             prev_table, prev_page = table, page
