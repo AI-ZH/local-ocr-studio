@@ -1,0 +1,11 @@
+# 运行依赖（均为宽松开源协议，见 THIRD_PARTY_NOTICES.md）
+rapidocr>=3.10.1        # PP-OCRv6 推理（Apache-2.0），pip 包内已自带 det/rec/cls 模型
+onnxruntime>=1.18.0     # 推理引擎（MIT），无需 CUDA 即可 CPU 运行
+pillow>=10.0.0          # 图像读写与预处理
+numpy>=1.24.0
+pypdfium2>=4.25.0       # PDF 转图像，替代 AGPL 的 PyMuPDF
+reportlab>=4.0.0        # 生成双层 PDF
+pypdf>=4.0.0            # PDF 结构处理与元数据
+fastapi>=0.110.0        # 本地 Web 服务
+uvicorn>=0.27.0
+python-multipart>=0.0.9 # 表单/文件上传

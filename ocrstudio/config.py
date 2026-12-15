@@ -1,0 +1,150 @@
+"""全局配置：OCR 参数预设、环境变量、路径解析。"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+APP_NAME = "Local OCR Studio"
+VERSION = "0.1.0"
+
+# 可选的识别模式
+MODE_PRINT = "print"        # 印刷体：票据、合同、书籍扫描
+MODE_AUTO = "auto"          # 自动：兼顾印刷体与一般手写
+MODE_HANDWRITE = "handwrite"  # 手写体：放宽检测阈值，保留连笔小字
+MODE_STRONG = "strong"      # 强力：字迹淡、纸张发黄、拍摄质量差时使用
+MODES = (MODE_AUTO, MODE_PRINT, MODE_HANDWRITE, MODE_STRONG)
+
+MODE_LABELS = {
+    MODE_AUTO: "自动（推荐）",
+    MODE_PRINT: "印刷体",
+    MODE_HANDWRITE: "手写体",
+    MODE_STRONG: "强力（模糊/低对比）",
+}
+
+# 各模式对应的检测/识别参数。键名沿用 RapidOCR 的 "分组.字段" 形式。
+MODE_PARAMS: dict[str, dict[str, object]] = {
+    MODE_PRINT: {
+        "Global.text_score": 0.50,
+        "Global.max_side_len": 2000,
+        "Det.thresh": 0.30,
+        "Det.box_thresh": 0.50,
+        "Det.unclip_ratio": 1.60,
+        "Det.limit_side_len": 736,
+    },
+    MODE_AUTO: {
+        "Global.text_score": 0.45,
+        "Global.max_side_len": 2300,
+        "Det.thresh": 0.28,
+        "Det.box_thresh": 0.45,
+        "Det.unclip_ratio": 1.65,
+        "Det.limit_side_len": 800,
+    },
+    MODE_HANDWRITE: {
+        "Global.text_score": 0.42,
+        "Global.max_side_len": 2600,
+        "Det.thresh": 0.24,
+        "Det.box_thresh": 0.34,
+        "Det.unclip_ratio": 1.75,
+        "Det.limit_side_len": 960,
+    },
+    MODE_STRONG: {
+        "Global.text_score": 0.35,
+        "Global.max_side_len": 3000,
+        "Det.thresh": 0.18,
+        "Det.box_thresh": 0.28,
+        "Det.unclip_ratio": 1.90,
+        "Det.limit_side_len": 1280,
+    },
+}
+
+MODEL_SIZES = ("tiny", "small", "medium")
+
+
+@dataclass
+class Settings:
+    """一次识别任务的全部参数。"""
+
+    mode: str = MODE_AUTO
+    lang: str = "ch"
+    model_size: str = "small"
+    dpi: int = 220                 # PDF 渲染分辨率
+    upscale: float = 1.0           # 识别前放大倍数（手写小字可设 1.5）
+    use_cls: bool = True           # 方向分类（0°/180°）
+    min_score: float = 0.30        # 低于该置信度的结果仍输出，但标记为“低置信”
+    device: str = "cpu"            # cpu / cuda
+    threads: int = 0               # 0 = 交给 onnxruntime 自动决定
+    model_dir: str | None = None   # 自定义模型目录（离线自备模型时使用）
+
+    # 导出开关
+    export_pdf: bool = True        # 双层 PDF
+    export_svg: bool = True        # 可选中文字的 SVG 图片
+    export_html: bool = True       # 可选中文字的 HTML 图片
+    export_txt: bool = True
+    export_md: bool = True
+    export_json: bool = True
+
+    extra_params: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.mode not in MODES:
+            raise ValueError(f"未知识别模式：{self.mode}")
+        if self.model_size not in MODEL_SIZES:
+            raise ValueError(f"未知模型规格：{self.model_size}")
+        self.dpi = max(72, min(int(self.dpi), 600))
+        self.upscale = max(0.5, min(float(self.upscale), 4.0))
+
+    # ------------------------------------------------------------------ #
+    def rapidocr_params(self) -> dict:
+        """转换为 RapidOCR 的参数字典。"""
+        params: dict[str, object] = {
+            "Global.log_level": "error",
+            "Global.use_cls": bool(self.use_cls),
+            "Det.model_type": self.model_size,
+            "Rec.model_type": self.model_size,
+            "Det.lang_type": self.lang,
+            "Rec.lang_type": self.lang,
+            "Det.ocr_version": "PP-OCRv6",
+            "Rec.ocr_version": "PP-OCRv6",
+            "EngineConfig.onnxruntime.use_cuda": self.device == "cuda",
+        }
+        if self.threads:
+            params["EngineConfig.onnxruntime.intra_op_num_threads"] = int(self.threads)
+        params.update(MODE_PARAMS[self.mode])
+        if self.model_dir:
+            params["Det.model_dir"] = self.model_dir
+            params["Rec.model_dir"] = self.model_dir
+            params["Cls.model_dir"] = self.model_dir
+        params.update(self.extra_params or {})
+        return params
+
+    def describe(self) -> dict:
+        return {
+            "mode": self.mode,
+            "mode_label": MODE_LABELS.get(self.mode, self.mode),
+            "lang": self.lang,
+            "model_size": self.model_size,
+            "dpi": self.dpi,
+            "upscale": self.upscale,
+            "device": self.device,
+        }
+
+
+def project_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def web_dir() -> Path:
+    return Path(__file__).resolve().parent / "web"
+
+
+def work_root() -> Path:
+    """任务输出目录，默认放在用户缓存目录，可用环境变量覆盖。"""
+    env = os.environ.get("OCRSTUDIO_WORKDIR")
+    if env:
+        return Path(env).expanduser().resolve()
+    base = os.environ.get("XDG_CACHE_HOME") or os.environ.get("LOCALAPPDATA")
+    if base:
+        return Path(base).expanduser() / "ocrstudio" / "jobs"
+    return Path.home() / ".cache" / "ocrstudio" / "jobs"

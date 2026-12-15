@@ -1,0 +1,191 @@
+# Local OCR Studio
+
+**完全离线的图片 / PDF 文字识别工具。** 上传图片或 PDF，得到「双层 PDF」和「文字可以选中复制的图片」，
+支持手写体，CPU 即可跑，文件不出本机。
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](https://www.python.org/)
+[![Engine](https://img.shields.io/badge/engine-PP--OCRv6%20%C2%B7%20ONNX-16a34a.svg)](#技术选型)
+[![Offline](https://img.shields.io/badge/network-not%20required-success.svg)](#真的离线吗)
+
+![主界面](docs/screenshots/ui-home.png)
+
+识别结果：图片上覆盖一层透明文字，直接框选就能复制；右侧同时给出结构化文本。
+
+![识别结果](docs/screenshots/ui-result.png)
+
+---
+
+## 它解决什么问题
+
+扫描件、手机拍的合同、手写笔记、法院卷宗……这些"图片里的文字"没法搜索、没法复制、没法归档建库。
+市面上的在线 OCR 要上传到别人服务器，公文和案卷不能这么干。
+
+这个工具把整条链路放在本机：
+
+```
+图片 / PDF  →  渲染与预处理  →  PP-OCRv6 识别  →  版面重建  →  双层 PDF / 可选中图片 / 文本
+```
+
+## 功能
+
+- **格式**：JPG / PNG / BMP / TIFF / WebP / GIF / PDF（多页），支持多文件批量。
+- **手写体**：内置四档识别模式（自动 / 印刷体 / 手写体 / 强力），手写模式放宽检测阈值、提高分辨率上限。
+- **输出**（可单独勾选）：
+  | 格式 | 说明 | 适用场景 |
+  | --- | --- | --- |
+  | 双层 PDF | 图像层 + 隐形文字层，可搜索、可复制、可被阅读器朗读 | 归档、检索、OA 系统入库 |
+  | SVG 图片 | 图片里嵌一层透明 `<text>`，浏览器里能框选复制 | 想"发一张图但文字要能复制" |
+  | HTML 图片 | 单文件页面，带"复制全文"按钮 | 分享、汇报 |
+  | TXT / Markdown | 版面重建后的分段文本 | 二次编辑、进知识库 |
+  | JSON | 每个文本框的坐标、置信度、分行文本 | 二次开发、质检 |
+- **版面重建**：自动识别双栏排版、表格行、标题与段落边界，不是简单按坐标拼接。
+- **隐私**：默认只监听 `127.0.0.1`，不上传、不埋点、不联网校验授权。
+
+## 快速开始
+
+```bash
+git clone https://github.com/AI-ZH/local-ocr-studio.git
+cd local-ocr-studio
+
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+source .venv/bin/activate
+
+pip install -r requirements.txt
+
+# 打开图形界面（默认 http://127.0.0.1:8765 并自动开浏览器）
+python -m ocrstudio serve
+```
+
+也可以用命令行批处理：
+
+```bash
+# 单文件，导出全部格式
+python -m ocrstudio report.pdf -o out
+
+# 整个目录批量，手写模式 + 2 倍放大，最后打包
+python -m ocrstudio ./scans -o out --mode handwrite --upscale 1.5 --zip
+
+# 只要文本，PDF 用 300 DPI 渲染
+python -m ocrstudio scan.pdf -o out --format txt --dpi 300
+```
+
+安装为命令后可以直接用 `ocrstudio`：
+
+```bash
+pip install -e .
+ocrstudio serve --port 8765
+```
+
+Windows 用户可双击 `scripts/start.bat`，macOS / Linux 用 `./scripts/start.sh`（首次会自动建虚拟环境并装依赖）。
+
+## 真的离线吗
+
+- **模型随包分发**：`pip install rapidocr` 时，PP-OCRv6 的检测/识别/方向分类三个 ONNX 模型（约 31 MB）已经装进
+  `site-packages/rapidocr/models/`，**运行阶段不下载任何东西**。
+- **安装阶段需要一次联网**：pip 装依赖。离线机器可以先在有网机器上 `pip download -r requirements.txt -d wheelhouse`，
+  再把 `wheelhouse` 和仓库一起拷过去 `pip install --no-index --find-links=wheelhouse -r requirements.txt`。
+- **没有任何云端调用**：代码里不存在 OCR API 客户端，也不做许可证联网校验。
+- 想彻底确认？拔掉网线跑一遍 `--format txt`，能出结果就是真的离线。
+
+## 技术选型
+
+| 环节 | 选择 | 原因 |
+| --- | --- | --- |
+| 识别引擎 | **PP-OCRv6**（RapidOCR + ONNXRuntime） | 中文印刷体与手写体综合表现最好的一档开源模型；ONNX 部署，无需 PaddlePaddle 全套依赖，CPU 十几秒一页 |
+| PDF 渲染 | pypdfium2 | 速度快、协议干净（Apache/BSD），避开 AGPL 的 PyMuPDF |
+| 双层 PDF | ReportLab + pypdf | 能精确控制文字层的不可见渲染模式（render mode 3）与字距缩放，文字层与图像框严格贴合 |
+| Web | FastAPI + 原生 JS | 单页、零构建、不引 CDN，离线环境也能正常渲染 |
+
+**为什么文字层"看不见但选得中"？** PDF 里每个字符用 `Tr 3`（invisible text rendering mode）绘制，
+视觉上完全透明，但阅读器的文字提取、搜索、朗读都会读到它；同时按文本框宽度做水平缩放（`Tz`），
+让选中高亮正好落在图片对应的字上。
+
+## 目录结构
+
+```
+ocrstudio/
+├── config.py     # 四档识别模式参数、路径与环境变量
+├── engine.py     # RapidOCR 封装：懒加载、枚举参数、预处理
+├── layout.py     # 版面重建：分栏检测 → 行聚类 → 段落与表格行
+├── pdf_io.py     # PDF 渲染 + 双层 PDF 生成（含中文字体探测）
+├── export.py     # TXT / MD / JSON / SVG / HTML 五种导出
+├── pipeline.py   # 单文件处理编排
+├── server.py     # 本地 Web 服务（任务队列 + 进度轮询）
+├── cli.py        # 命令行
+└── web/          # 前端（index.html / app.js / style.css）
+```
+
+更细的设计说明见 [docs/架构说明.md](docs/架构说明.md)。
+
+## 手写体怎么用
+
+1. 模式切到「手写体」；字很小或拍得远，再把「放大倍数」调到 1.5。
+2. 字迹淡、纸张发黄、有阴影 →「强力」模式（会自动做灰度化 + 自动对比度 + 锐化）。
+3. 仍然识别不准，通常是**拍摄质量**问题而不是模型问题：正对拍摄、避免反光、单字高度不低于 40 像素。
+
+实测（4 核 CPU、无 GPU）：
+
+| 样本 | 模式 | 耗时 | 结果 |
+| --- | --- | --- | --- |
+| A4 印刷体扫描（220 DPI） | 自动 | ≈4.5 s/页 | 32 行 / 471 字，数字、英文、表格均正确 |
+| 3 页 PDF（A4，220 DPI） | 自动 | ≈7.6 s/页 | 51 行 / 2239 字，双层 PDF 文字层可完整提取 |
+| 手写笔记（1013×1280） | 自动 | ≈3.7 s | 21 行，多数句子整句正确 |
+| 手写便签（690×467，偏模糊） | 强力 | ≈3.2 s | 主要句意可读，个别字错 |
+
+手写体不是印刷体，别期待 100%。**能用的判断标准是"改起来比自己敲快"**——目前中文手写笔记基本达到这个水平。
+进一步调参方法见 [docs/手写体识别指南.md](docs/手写体识别指南.md)。
+
+## 常见问题
+
+**Q：导出的 PDF 里数字/英文变成空白或方块？**
+文字层会嵌入系统中文字体。请检查系统里是否有同时包含中文与 ASCII 的 TrueType 字体（Windows 微软雅黑、
+macOS Songti、Linux 文泉驿/Arphic）。可用环境变量指定：
+
+```bash
+export OCRSTUDIO_PDF_FONT="/System/Library/Fonts/Supplemental/Songti.ttc"
+```
+
+程序会自动校验字体的数字/字母覆盖，不合格的字体不会用于文字层，最差情况退回 PDF 内置 CID 字体。
+
+**Q：PDF 很慢？** 降低 `--dpi`（150–200 足够小字），或把模型规格改成 `tiny`。DPI 每翻一倍，像素量是 4 倍。
+
+**Q：能识别竖排/繁体吗？** 语言选项支持 `ch`（中英混排，默认）、`en`、`japan`、`korean`；
+繁体可改为 `chinese_cht`。竖排效果依赖模型，建议配合「强力」模式自测。
+
+**Q：有 GPU 会更快吗？** 支持 `--device cuda`，需要自行安装 `onnxruntime-gpu`。CPU 场景收益不大，一页 A4 已在 10 秒内。
+
+**Q：结果存在哪？** 默认 `~/.cache/ocrstudio/jobs/<任务ID>/out/`（Windows 为 `%LOCALAPPDATA%\ocrstudio\jobs`），
+可用 `OCRSTUDIO_WORKDIR` 改。任务 24 小时后自动清理。
+
+## 局限（先说清楚）
+
+- 不做表格结构还原（只按行输出，不生成 Excel）；复杂表格建议接 [PP-StructureV3](https://github.com/PaddlePaddle/PaddleOCR)。
+- 不处理公式、乐谱、印章识别。
+- 手写体精度取决于书写规范度与拍摄质量，草书/连笔大字仍会错。
+- 双层 PDF 的文字不可见但**可被搜索**，这也是它的意义；若你要的是"图上直接显示可复制文字的浮层"，用 SVG/HTML 输出。
+
+## Roadmap
+
+- [ ] 表格结构识别与 Excel 导出
+- [ ] 批量任务队列的并发调度（多进程）
+- [ ] 剪贴板监听模式：截图即识别
+- [ ] 可选的手写专用模型接入（如 TrOCR / 自训练模型）
+- [ ] PyInstaller 单文件发行版（免 Python 环境）
+
+## 开源协议
+
+本项目采用 **Apache License 2.0**。
+
+为什么不是 MIT / AGPL，以及依赖链上的协议陷阱（尤其是 PyMuPDF 的 AGPL、模型权重的独立许可），
+详见 [docs/为什么选择-Apache-2.0.md](docs/为什么选择-Apache-2.0.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+使用本项目即表示你同时遵守其中列出的第三方组件许可。
+
+## 致谢
+
+- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) —— PP-OCRv6 模型
+- [RapidOCR](https://github.com/RapidAI/RapidOCR) —— 让 ONNX 部署变成一行 `pip install`
+- [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) / [ReportLab](https://www.reportlab.com/) / [pypdf](https://github.com/py-pdf/pypdf) —— PDF 读写
+- 所有把扫描件变成可搜索文本的人

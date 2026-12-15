@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-ocr-studio"
+version = "0.1.0"
+description = "完全离线的图片/PDF 文字识别工具：支持手写体，输出双层 PDF 与可选中文字的图片"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+authors = [{ name = "AI-ZH" }]
+keywords = ["ocr", "offline", "paddleocr", "pp-ocr", "pdf", "searchable-pdf", "handwriting", "onnxruntime"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Graphics :: Capture :: Scanners",
+  "Topic :: Text Processing",
+]
+
+dependencies = [
+  "rapidocr>=3.10.1",
+  "onnxruntime>=1.18.0",
+  "pillow>=10.0.0",
+  "numpy>=1.24.0",
+  "pypdfium2>=4.25.0",
+  "reportlab>=4.0.0",
+  "pypdf>=4.0.0",
+  "fastapi>=0.110.0",
+  "uvicorn>=0.27.0",
+  "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.4"]
+
+[project.scripts]
+ocrstudio = "ocrstudio.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/AI-ZH/local-ocr-studio"
+Issues = "https://github.com/AI-ZH/local-ocr-studio/issues"
+
+[tool.setuptools]
+packages = ["ocrstudio"]
+
+[tool.setuptools.package-data]
+ocrstudio = ["web/*.html", "web/*.css", "web/*.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"

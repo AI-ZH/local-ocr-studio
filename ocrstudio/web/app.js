@@ -1,0 +1,343 @@
+/* Local OCR Studio · 前端逻辑（无任何外部依赖，全部本地运行） */
+'use strict';
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const state = {
+  files: [],        // {file, name, size}
+  jobId: null,
+  job: null,
+  current: 0,       // 当前文件下标
+  page: 0,          // 当前页
+  boxes: [],        // 当前页文本框
+  pageW: 1,
+  pageH: 1,
+  pollTimer: null,
+  pages: [],        // 当前文件的页面文字
+  outputs: [],
+};
+
+const SETTING_IDS = ['mode', 'dpi', 'model', 'upscale', 'lang'];
+
+/* ------------------------------------------------------------------ 工具 */
+function toast(msg, ms = 1800) {
+  const el = document.createElement('div');
+  el.className = 'toast show';
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 250); }, ms);
+}
+
+function humanSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+  return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function formats() {
+  return $$('[data-format]').filter((el) => el.checked).map((el) => el.dataset.format).join(',');
+}
+
+/* ------------------------------------------------------------- 设置持久化 */
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('ocrstudio.settings') || '{}');
+    SETTING_IDS.forEach((id) => { if (saved[id] !== undefined) $('#' + id).value = saved[id]; });
+    if (Array.isArray(saved.formats)) {
+      $$('[data-format]').forEach((el) => { el.checked = saved.formats.includes(el.dataset.format); });
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+function saveSettings() {
+  const data = {};
+  SETTING_IDS.forEach((id) => { data[id] = $('#' + id).value; });
+  data.formats = formats().split(',').filter(Boolean);
+  localStorage.setItem('ocrstudio.settings', JSON.stringify(data));
+}
+
+/* ----------------------------------------------------------------- 文件区 */
+const ACCEPT = /\.(pdf|png|jpe?g|bmp|tiff?|webp|gif|jfif)$/i;
+
+function addFiles(list) {
+  const incoming = Array.from(list).filter((f) => ACCEPT.test(f.name) || f.type.startsWith('image/') || f.type === 'application/pdf');
+  if (!incoming.length) { toast('只支持图片或 PDF'); return; }
+  state.files.push(...incoming.map((f) => ({ file: f, name: f.name, size: f.size })));
+  renderFiles();
+}
+
+function renderFiles() {
+  const box = $('#file-list');
+  box.innerHTML = '';
+  state.files.forEach((item, i) => {
+    const row = document.createElement('div');
+    row.className = 'file-row';
+    const status = item.state === 'done' ? '已完成'
+      : item.state === 'error' ? '失败'
+      : item.state === 'running' ? '识别中…'
+      : humanSize(item.size);
+    row.innerHTML = `<span class="name" title="${item.name}">${item.name}</span>
+      <span class="state ${item.state || ''}">${status}</span>`;
+    const del = document.createElement('button');
+    del.textContent = '×';
+    del.title = '移除';
+    del.onclick = () => { state.files.splice(i, 1); renderFiles(); };
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+  $('#file-count').textContent = state.files.length;
+  $('#start').disabled = state.files.length === 0;
+  $('#dropzone').classList.toggle('hidden', state.files.length > 0);
+}
+
+/* ------------------------------------------------------------------- 上传 */
+async function start() {
+  if (!state.files.length) return;
+  saveSettings();
+  const fd = new FormData();
+  state.files.forEach((item) => fd.append('files', item.file, item.name));
+  fd.append('mode', $('#mode').value);
+  fd.append('dpi', $('#dpi').value);
+  fd.append('model', $('#model').value);
+  fd.append('upscale', $('#upscale').value);
+  fd.append('lang', $('#lang').value);
+  fd.append('formats', formats());
+
+  state.files.forEach((f) => { f.state = 'pending'; });
+  renderFiles();
+  $('#start').disabled = true;
+  $('#empty').classList.add('hidden');
+  $('#result').classList.add('hidden');
+  $('#progress-panel').classList.remove('hidden');
+  $('#progress-title').textContent = '正在识别…';
+
+  try {
+    const resp = await fetch('/api/jobs', { method: 'POST', body: fd });
+    if (!resp.ok) throw new Error(await resp.text());
+    const { job_id } = await resp.json();
+    state.jobId = job_id;
+    poll();
+  } catch (err) {
+    toast('提交失败：' + err.message);
+    $('#progress-title').textContent = '提交失败';
+    $('#start').disabled = false;
+  }
+}
+
+function poll() {
+  clearTimeout(state.pollTimer);
+  state.pollTimer = setTimeout(async () => {
+    try {
+      const resp = await fetch(`/api/jobs/${state.jobId}`);
+      if (!resp.ok) throw new Error('任务已过期');
+      state.job = await resp.json();
+      renderProgress();
+      const done = state.job.state === 'done' || state.job.state === 'error';
+      if (done) {
+        $('#start').disabled = false;
+        const firstOk = state.job.files.findIndex((f) => f.state === 'done');
+        if (firstOk >= 0) {
+          $('#progress-panel').classList.add('hidden');
+          $('#result').classList.remove('hidden');
+          openFile(firstOk);
+        } else {
+          $('#progress-title').textContent = '识别失败，请查看下方提示';
+        }
+      } else {
+        poll();
+      }
+    } catch (err) {
+      $('#progress-title').textContent = '连接中断：' + err.message;
+      $('#start').disabled = false;
+    }
+  }, 700);
+}
+
+function renderProgress() {
+  const list = $('#progress-list');
+  list.innerHTML = '';
+  state.job.files.forEach((f, i) => {
+    if (state.files[i]) state.files[i].state = f.state;
+    const pct = f.total_pages ? Math.round((f.done_pages / f.total_pages) * 100) : (f.state === 'done' ? 100 : 0);
+    const li = document.createElement('li');
+    li.innerHTML = `<div class="pmeta"><span>${f.name}</span><span>${f.state === 'done'
+      ? `${f.pages} 页 · ${f.boxes} 行 · ${f.elapse}s`
+      : f.message || '等待中'}</span></div>
+      <div class="bar"><i style="width:${pct}%"></i></div>`;
+    list.appendChild(li);
+  });
+  renderFiles();
+}
+
+/* ------------------------------------------------------------------- 结果 */
+function renderTabs() {
+  const tabs = $('#tabs');
+  tabs.innerHTML = '';
+  state.job.files.forEach((f, i) => {
+    if (f.state !== 'done') return;
+    const b = document.createElement('button');
+    b.className = 'tab' + (i === state.current ? ' active' : '');
+    b.textContent = f.name;
+    b.onclick = () => openFile(i);
+    tabs.appendChild(b);
+  });
+}
+
+async function openFile(index) {
+  state.current = index;
+  state.page = 0;
+  renderTabs();
+  const resp = await fetch(`/api/jobs/${state.jobId}/files/${index}/text`);
+  if (!resp.ok) { toast('读取结果失败'); return; }
+  const data = await resp.json();
+  state.pages = data.pages;
+  state.outputs = state.job.files[index].outputs || [];
+  renderDownloads();
+  await openPage(0);
+}
+
+async function openPage(pageIndex) {
+  state.page = pageIndex;
+  const fi = state.current;
+  const url = `/api/jobs/${state.jobId}/files/${fi}/pages/${pageIndex}/preview.jpg`;
+  $('#page-img').src = url;
+  $('#page-label').textContent = `${pageIndex + 1} / ${state.pages.length || 1}`;
+  $('#prev-page').disabled = pageIndex <= 0;
+  $('#next-page').disabled = pageIndex >= state.pages.length - 1;
+  $('#text-area').value = (state.pages[pageIndex] || {}).text || '';
+
+  const boxesResp = await fetch(`/api/jobs/${state.jobId}/files/${fi}/pages/${pageIndex}/boxes.json`);
+  if (!boxesResp.ok) return;
+  const data = await boxesResp.json();
+  state.boxes = data.boxes;
+  state.pageW = data.width;
+  state.pageH = data.height;
+  drawOverlay();
+}
+
+function drawOverlay() {
+  const layer = $('#text-layer');
+  const img = $('#page-img');
+  const scale = img.clientWidth / (state.pageW || 1);
+  layer.innerHTML = '';
+  layer.classList.toggle('show', $('#show-boxes').checked);
+  document.body.classList.toggle('no-boxes', !$('#show-boxes').checked);
+  const markLow = $('#show-low').checked;
+
+  state.boxes.forEach((b) => {
+    const xs = b.box.map((p) => p[0]);
+    const ys = b.box.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs);
+    const y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const span = document.createElement('span');
+    span.textContent = b.text;
+    span.style.left = (x0 * scale) + 'px';
+    span.style.top = (y0 * scale) + 'px';
+    span.style.width = (Math.max(1, (x1 - x0) * scale)) + 'px';
+    span.style.height = (Math.max(1, (y1 - y0) * scale)) + 'px';
+    span.style.fontSize = (Math.max(4, (y1 - y0) * scale * 0.84)) + 'px';
+    span.title = `置信度 ${(b.score * 100).toFixed(1)}%`;
+    if (markLow && b.score < 0.75) span.classList.add('low');
+    layer.appendChild(span);
+  });
+}
+
+function renderDownloads() {
+  const box = $('#downloads');
+  const labels = {
+    pdf: ['双层 PDF', '图像+隐形文字层，可搜索可复制'],
+    svg: ['SVG 图片', '文字可选中复制'],
+    html: ['HTML 图片', '文字可选中复制'],
+    txt: ['TXT', '纯文本'],
+    md: ['Markdown', '分段文本'],
+    json: ['JSON', '含坐标与置信度'],
+  };
+  box.innerHTML = '';
+  state.outputs.forEach((fmt) => {
+    const a = document.createElement('a');
+    a.className = 'dl';
+    a.href = `/api/jobs/${state.jobId}/files/${state.current}/download/${fmt}`;
+    const [name, desc] = labels[fmt] || [fmt.toUpperCase(), ''];
+    a.innerHTML = `<b>${name}</b> <span class="fmt">${fmt}</span>`;
+    a.title = desc;
+    box.appendChild(a);
+  });
+  if (state.outputs.length > 1) {
+    const zip = document.createElement('a');
+    zip.className = 'dl';
+    zip.href = `/api/jobs/${state.jobId}/zip`;
+    zip.innerHTML = '<b>全部打包下载</b> <span class="fmt">zip</span>';
+    box.appendChild(zip);
+  }
+}
+
+/* --------------------------------------------------------------- 事件绑定 */
+function bind() {
+  $('#pick').onclick = () => $('#file-input').click();
+  $('#file-input').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
+  $('#start').onclick = start;
+  $('#clear-files').onclick = () => { state.files = []; renderFiles(); };
+  $('#reset-settings').onclick = () => { localStorage.removeItem('ocrstudio.settings'); location.reload(); };
+
+  const dz = $('#dropzone');
+  ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => {
+    e.preventDefault(); dz.classList.add('hot');
+  }));
+  ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => {
+    e.preventDefault(); dz.classList.remove('hot');
+  }));
+  dz.addEventListener('drop', (e) => addFiles(e.dataTransfer.files));
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+  });
+
+  document.addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgs = items.filter((it) => it.type.startsWith('image/')).map((it) => it.getAsFile());
+    if (imgs.length) {
+      imgs.forEach((f, i) => {
+        const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+        addFiles([new File([f], `粘贴图片-${Date.now()}-${i}.${ext}`, { type: f.type })]);
+      });
+      toast('已添加粘贴的截图');
+    }
+  });
+
+  $('#prev-page').onclick = () => openPage(Math.max(0, state.page - 1));
+  $('#next-page').onclick = () => openPage(Math.min(state.pages.length - 1, state.page + 1));
+  $('#show-boxes').onchange = drawOverlay;
+  $('#show-low').onchange = drawOverlay;
+
+  window.addEventListener('resize', () => { if (state.boxes.length) drawOverlay(); });
+  $('#page-img').addEventListener('load', () => { if (state.boxes.length) drawOverlay(); });
+
+  $('#copy-page').onclick = async () => {
+    const text = (state.pages[state.page] || {}).text || '';
+    await navigator.clipboard.writeText(text);
+    toast(`已复制本页 ${text.length} 字`);
+  };
+
+  $('#copy-all').onclick = async () => {
+    const text = state.pages.map((p) => p.text).join('\n\n');
+    await navigator.clipboard.writeText(text);
+    toast(`已复制全文 ${text.length} 字`);
+  };
+
+  SETTING_IDS.forEach((id) => $('#' + id).addEventListener('change', saveSettings));
+  $$('[data-format]').forEach((el) => el.addEventListener('change', saveSettings));
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' && state.pages.length) openPage(Math.max(0, state.page - 1));
+    if (e.key === 'ArrowRight' && state.pages.length) openPage(Math.min(state.pages.length - 1, state.page + 1));
+  });
+}
+
+loadSettings();
+bind();
+renderFiles();
+
+// 暴露少量内部状态，便于脚本化调试/自动化测试（不影响正常使用）
+window.OCRS = { state, openFile, renderFiles, openPage };

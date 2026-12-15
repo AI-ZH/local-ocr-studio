@@ -1,0 +1,8 @@
+Local OCR Studio
+Copyright 2026 AI-ZH
+
+This product includes software developed by third parties, as listed in
+THIRD_PARTY_NOTICES.md.
+
+The default OCR models (PP-OCRv6) are provided by the PaddleOCR project under
+the Apache License 2.0.
