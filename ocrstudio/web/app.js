@@ -272,6 +272,98 @@ function renderDownloads() {
   }
 }
 
+/* ------------------------------------------------------------- 截图监听 */
+const watchState = { running: false, timer: null, lastJob: null };
+
+function watchSource() {
+  const el = $('input[name="watch-source"]:checked');
+  return el ? el.value : 'clipboard';
+}
+
+function renderWatch(status) {
+  watchState.running = !!status.running;
+  $('#watch-badge').textContent = status.running ? '开' : '关';
+  $('#watch-toggle').textContent = status.running ? '停止监听' : '开始监听';
+  $('#watch-dir').disabled = watchSource() !== 'dir';
+  if (status.error) {
+    $('#watch-status').textContent = '出错：' + status.error.slice(0, 80);
+  } else if (status.running) {
+    const where = status.source === 'dir' ? status.path : '剪贴板';
+    $('#watch-status').textContent = `监听中 · ${where} · 已识别 ${status.count} 张`;
+  } else {
+    $('#watch-status').textContent = '未开启';
+  }
+}
+
+async function pollWatch() {
+  clearTimeout(watchState.timer);
+  watchState.timer = setTimeout(async () => {
+    try {
+      const resp = await fetch('/api/watch');
+      const status = await resp.json();
+      renderWatch(status);
+      if (status.latest_job && status.latest_job !== watchState.lastJob) {
+        watchState.lastJob = status.latest_job;
+        await loadJob(status.latest_job);
+      }
+      if (status.running) pollWatch();
+    } catch (err) {
+      $('#watch-status').textContent = '状态查询失败';
+    }
+  }, 1200);
+}
+
+async function loadJob(jobId) {
+  state.jobId = jobId;
+  try {
+    const resp = await fetch(`/api/jobs/${jobId}`);
+    if (!resp.ok) return;
+    state.job = await resp.json();
+    $('#progress-panel').classList.add('hidden');
+    $('#empty').classList.add('hidden');
+    $('#result').classList.remove('hidden');
+    const idx = state.job.files.findIndex((f) => f.state === 'done');
+    if (idx >= 0) {
+      await openFile(idx);
+      toast('新截图已识别');
+    } else {
+      toast('新截图识别失败');
+    }
+  } catch (err) {
+    toast('载入失败：' + err.message);
+  }
+}
+
+async function toggleWatch() {
+  if (watchState.running) {
+    await fetch('/api/watch', { method: 'DELETE' });
+    renderWatch({ running: false, count: 0 });
+    return;
+  }
+  const body = {
+    source: watchSource(),
+    path: $('#watch-dir').value.trim(),
+    mode: $('#mode').value,
+    dpi: $('#dpi').value,
+    model: $('#model').value,
+    upscale: $('#upscale').value,
+    lang: $('#lang').value,
+  };
+  if (body.source === 'dir' && !body.path) { toast('请先填写要监听的文件夹路径'); return; }
+  const resp = await fetch('/api/watch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || data.ok === false) {
+    toast('开启失败：' + (data.message || data.detail || resp.status));
+    return;
+  }
+  toast(body.source === 'dir' ? '已开始监听文件夹' : '已开始监听剪贴板');
+  pollWatch();
+}
+
 /* --------------------------------------------------------------- 事件绑定 */
 function bind() {
   $('#pick').onclick = () => $('#file-input').click();
@@ -326,6 +418,11 @@ function bind() {
     toast(`已复制全文 ${text.length} 字`);
   };
 
+  $('#watch-toggle').onclick = toggleWatch;
+  $$('input[name="watch-source"]').forEach((el) => el.addEventListener('change', () => {
+    $('#watch-dir').disabled = watchSource() !== 'dir';
+  }));
+
   SETTING_IDS.forEach((id) => $('#' + id).addEventListener('change', saveSettings));
   $$('[data-format]').forEach((el) => el.addEventListener('change', saveSettings));
 
@@ -338,6 +435,8 @@ function bind() {
 loadSettings();
 bind();
 renderFiles();
+fetch('/api/watch').then((r) => r.json()).then((s) => { renderWatch(s); if (s.running) pollWatch(); })
+  .catch(() => {});
 
 // 暴露少量内部状态，便于脚本化调试/自动化测试（不影响正常使用）
 window.OCRS = { state, openFile, renderFiles, openPage };

@@ -12,6 +12,7 @@ from .config import Settings
 from .engine import OCREngine, prepare_image
 from .export import DocResult, PageResult, save_all
 from .layout import page_text
+from .table import detect_tables
 from .pdf_io import PageImage, render_pdf
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif", ".jfif"}
@@ -74,7 +75,11 @@ def _ocr_page(engine: OCREngine, index: int, image: Image.Image, dpi: int) -> Pa
     prepared = prepare_image(image)
     t0 = time.time()
     boxes = engine.recognize(prepared)
-    text = page_text(boxes, prepared.width)
+    try:
+        tables = detect_tables(boxes, prepared.width, prepared.height)
+    except Exception:  # 表格重建失败不应拖垮整页识别
+        tables = []
+    text = page_text(boxes, prepared.width, tables)
     return PageResult(
         index=index,
         image=prepared,
@@ -82,6 +87,7 @@ def _ocr_page(engine: OCREngine, index: int, image: Image.Image, dpi: int) -> Pa
         dpi=dpi,
         text=text,
         elapse=time.time() - t0,
+        tables=tables,
     )
 
 

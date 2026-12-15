@@ -18,8 +18,8 @@
 
 ## 它解决什么问题
 
-扫描件、手机拍的合同、手写笔记、法院卷宗……这些"图片里的文字"没法搜索、没法复制、没法归档建库。
-市面上的在线 OCR 要上传到别人服务器，公文和案卷不能这么干。
+扫描件、手机拍的合同、手写笔记、PDF 资料……这些"图片里的文字"没法搜索、没法复制、没法归档建库。
+市面上的在线 OCR 要把文件传到别人的服务器，涉密材料、个人隐私、内部资料不能这么处理。
 
 这个工具把整条链路放在本机：
 
@@ -39,7 +39,11 @@
   | HTML 图片 | 单文件页面，带"复制全文"按钮 | 分享、汇报 |
   | TXT / Markdown | 版面重建后的分段文本 | 二次编辑、进知识库 |
   | JSON | 每个文本框的坐标、置信度、分行文本 | 二次开发、质检 |
-- **版面重建**：自动识别双栏排版、表格行、标题与段落边界，不是简单按坐标拼接。
+  | Excel（.xlsx） | 自动还原表格的行列并写成工作表（首行加粗、细边框、自动列宽、冻结首行） | 报价单、设备清单、统计报表转录入 |
+- **表格转 Excel**：不需要第二个模型，直接从文本框的行列结构还原网格；有框线的规整表格效果最好，TXT 输出里表格也保留制表符分隔，可整块粘进 Excel。
+- **截图监听**：开一个常驻通道，之后每张截图 / 每张复制到剪贴板的图片自动识别，结果直接出现在界面上；也可以监听一个文件夹，配合微信、QQ、下载目录的截屏保存位置使用。
+- **免安装单文件版**：用 PyInstaller 打成单个可执行文件，同事的电脑不需要装 Python、不需要联网，双击打开就是同一个界面。
+- **版面重建**：自动识别双栏排版、表格行、标题与段落边界，不是简单按坐标拼接；表格区域会单独按行列输出，不会被"分栏"逻辑切碎。
 - **隐私**：默认只监听 `127.0.0.1`，不上传、不埋点、不联网校验授权。
 
 ## 快速开始
@@ -78,6 +82,36 @@ pip install -e .
 ocrstudio serve --port 8765
 ```
 
+### 截图监听（截图即识别）
+
+```bash
+# 监听剪贴板：截图（Ctrl+Shift+S / QQ、微信截图）或复制图片后自动识别
+ocrstudio watch --clipboard
+
+# 监听文件夹：截图工具默认保存到某个目录时，盯着它就行
+ocrstudio watch --dir ~/Pictures/截图 -o out
+
+# 顺便把识别出的文字直接写回剪贴板，直接 Ctrl+V 就能用
+ocrstudio watch --clipboard --copy --format txt
+```
+
+界面里也有开关：左侧「截图监听」卡片选剪贴板或文件夹，点「开始监听」，
+之后新截图会自动识别并跳到结果页，不用再点「开始识别」。
+
+![截图监听开关](docs/screenshots/ui-watch.png)
+
+### 单文件版（给不装 Python 的同事）
+
+```bash
+pip install pyinstaller
+python packaging/build.py          # 产物在 dist/ocrstudio.exe（Windows）
+```
+
+双击产物即启动本地界面；也可在命令行当 CLI 用：`ocrstudio report.pdf -o out`。
+体积约 130–160 MB（内含 ONNX Runtime、OpenCV 与 OCR 模型），属正常范围。
+Windows 需要在 Windows 上打包，macOS 需要 macOS，交叉编译不可行；
+GitHub Actions 的打包配置见 `docs/build-workflow.yml`。
+
 Windows 用户可双击 `scripts/start.bat`，macOS / Linux 用 `./scripts/start.sh`（首次会自动建虚拟环境并装依赖）。
 
 ## 真的离线吗
@@ -110,11 +144,18 @@ ocrstudio/
 ├── engine.py     # RapidOCR 封装：懒加载、枚举参数、预处理
 ├── layout.py     # 版面重建：分栏检测 → 行聚类 → 段落与表格行
 ├── pdf_io.py     # PDF 渲染 + 双层 PDF 生成（含中文字体探测）
-├── export.py     # TXT / MD / JSON / SVG / HTML 五种导出
+├── export.py     # TXT / MD / JSON / SVG / HTML / XLSX 导出
+├── table.py      # 表格行列重建 + Excel 写入
+├── watch.py      # 剪贴板 / 文件夹监听（截图即识别）
 ├── pipeline.py   # 单文件处理编排
-├── server.py     # 本地 Web 服务（任务队列 + 进度轮询）
+├── server.py     # 本地 Web 服务（任务队列 + 进度轮询 + 监听接口）
 ├── cli.py        # 命令行
 └── web/          # 前端（index.html / app.js / style.css）
+
+packaging/
+├── launcher.py     # 打包入口（无参数时直接起本地界面）
+├── ocrstudio.spec  # PyInstaller 配置（含模型与前端资源）
+└── build.py        # 一键打包脚本
 ```
 
 更细的设计说明见 [docs/架构说明.md](docs/架构说明.md)。
@@ -168,11 +209,12 @@ export OCRSTUDIO_PDF_FONT="/System/Library/Fonts/Supplemental/Songti.ttc"
 
 ## Roadmap
 
-- [ ] 表格结构识别与 Excel 导出
+- [x] 表格结构识别与 Excel 导出
+- [x] 剪贴板 / 文件夹监听模式：截图即识别
+- [x] PyInstaller 单文件发行版（免 Python 环境）
+- [ ] 跨单元格合并与跨页表格的拼接
 - [ ] 批量任务队列的并发调度（多进程）
-- [ ] 剪贴板监听模式：截图即识别
 - [ ] 可选的手写专用模型接入（如 TrOCR / 自训练模型）
-- [ ] PyInstaller 单文件发行版（免 Python 环境）
 
 ## 开源协议
 

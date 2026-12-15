@@ -19,6 +19,7 @@
 | [FastAPI](https://fastapi.tiangolo.com/) | >=0.110 | MIT | 本地 Web 服务 |
 | [Uvicorn](https://www.uvicorn.org/) | >=0.27 | BSD-3-Clause | ASGI 服务器 |
 | [python-multipart](https://github.com/Kludex/python-multipart) | >=0.0.9 | Apache-2.0 | 表单上传解析 |
+| [openpyxl](https://openpyxl.readthedocs.io/) | >=3.1 | MIT | 生成 .xlsx 表格文件 |
 
 ## 需要注意的两个坑
 
@@ -27,6 +28,13 @@
 2. **换模型要看模型自己的协议**。代码仓库的协议不覆盖权重文件。本项目默认的 PP-OCRv6 权重是 Apache-2.0；
    如果你换成某些学术手写模型（常见 CC-BY-NC 或仅限研究用途），那部分权重不能商用分发，需在
    `NOTICE` 中单独声明或替换。
+
+## 打包
+
+单文件版由 [PyInstaller](https://pyinstaller.org/)（GPL-2.0 **with bootloader exception**）构建。
+该例外条款允许以任意协议分发打包后的程序（含闭源、含 MIT），**因此不影响本项目以 MIT 发布**；
+但若你修改了 PyInstaller 自身源码再分发，那部分改动需按 GPL-2.0 公开。打包产物内含
+ONNX Runtime、OpenCV、NumPy、RapidOCR 与 PP-OCRv6 权重，分发时可执行文件旁附带本文件即可满足署名要求。
 
 ## 字体
 

@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import MODE_LABELS, MODEL_SIZES, Settings, VERSION, web_dir, work_root
 from .export import DocResult
 from .pipeline import preview_jpeg, process_file
+from .watch import ClipboardWatcher, FolderWatcher
 
 
 # ---------------------------------------------------------------------- #
@@ -55,6 +56,18 @@ class Job:
 JOBS: dict[str, Job] = {}
 JOBS_LOCK = threading.Lock()
 
+# 截图监听（一次只允许一个监听任务）
+WATCH: dict = {
+    "thread": None,
+    "stop": threading.Event(),
+    "source": None,
+    "path": None,
+    "latest_job": None,
+    "count": 0,
+    "error": None,
+}
+WATCH_LOCK = threading.Lock()
+
 
 def _cleanup_old_jobs(max_age_hours: float = 24.0) -> None:
     now = time.time()
@@ -78,6 +91,7 @@ def _snapshot(job: Job) -> dict:
                     "total_pages": f.total_pages,
                     "pages": f.doc.page_count if f.doc else 0,
                     "boxes": f.doc.box_count if f.doc else 0,
+                    "tables": f.doc.table_count if f.doc else 0,
                     "chars": len(f.doc.text) if f.doc else 0,
                     "elapse": round(f.doc.elapse, 2) if f.doc else 0,
                     "outputs": sorted({Path(p).suffix.lstrip(".").lower() for p in f.outputs.values()}),
@@ -118,6 +132,60 @@ def _run_job(job: Job) -> None:
         failed = any(f.state == "error" for f in job.files)
         job.state = "error" if failed and all(f.state == "error" for f in job.files) else "done"
         job.message = "识别结束"
+
+
+def _new_job(files: list[tuple[str, Path]], settings: Settings) -> Job:
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = work_root() / job_id
+    job_files: list[JobFile] = []
+    for name, src in files:
+        dest = job_dir / "in" / f"{len(job_files):02d}_{name}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+        job_files.append(JobFile(name=name, path=dest))
+    job = Job(id=job_id, dir=job_dir, settings=settings, files=job_files)
+    with JOBS_LOCK:
+        JOBS[job_id] = job
+    return job
+
+
+def _watch_worker(source, settings: Settings, stop: threading.Event) -> None:
+    from datetime import datetime
+
+    from PIL import Image
+
+    interval = 1.0
+    while not stop.is_set():
+        try:
+            item = source.poll()
+        except Exception as exc:  # noqa: BLE001
+            WATCH["error"] = f"{type(exc).__name__}: {exc}"
+            item = None
+        if item is None:
+            if isinstance(source, ClipboardWatcher) and getattr(source, "error", None):
+                WATCH["error"] = source.error
+            stop.wait(interval)
+            continue
+
+        try:
+            stamp = datetime.now().strftime("%H%M%S")
+            if isinstance(item, Path):
+                job = _new_job([(item.name, item)], settings)
+            else:
+                tmp = work_root() / "_watch" / f"capture-{stamp}.png"
+                tmp.parent.mkdir(parents=True, exist_ok=True)
+                item.convert("RGB").save(tmp) if isinstance(item, Image.Image) else None
+                job = _new_job([(f"clipboard-{stamp}.png", tmp)], settings)
+            _run_job(job)
+            with WATCH_LOCK:
+                WATCH["latest_job"] = job.id
+                WATCH["count"] = int(WATCH["count"]) + 1
+                WATCH["error"] = None
+        except Exception as exc:  # noqa: BLE001
+            with WATCH_LOCK:
+                WATCH["error"] = f"{type(exc).__name__}: {exc}"
+    with WATCH_LOCK:
+        WATCH["source"] = None
 
 
 # ---------------------------------------------------------------------- #
@@ -164,7 +232,7 @@ def create_app() -> FastAPI:
         model: str = Form("small"),
         lang: str = Form("ch"),
         device: str = Form("cpu"),
-        formats: str = Form("pdf,svg,html,txt,md,json"),
+        formats: str = Form("pdf,svg,html,txt,md,json,xlsx"),
     ) -> JSONResponse:
         if not files:
             raise HTTPException(400, "没有收到文件")
@@ -184,6 +252,7 @@ def create_app() -> FastAPI:
             export_txt="txt" in chosen,
             export_md="md" in chosen,
             export_json="json" in chosen,
+            export_xlsx="xlsx" in chosen,
         )
 
         job_id = uuid.uuid4().hex[:12]
@@ -204,6 +273,58 @@ def create_app() -> FastAPI:
 
         threading.Thread(target=_run_job, args=(job,), daemon=True).start()
         return JSONResponse({"job_id": job_id})
+
+    @app.post("/api/watch")
+    def start_watch(payload: dict) -> dict:
+        with WATCH_LOCK:
+            if WATCH["thread"] and WATCH["thread"].is_alive():
+                return {"ok": False, "message": "监听已在运行"}
+            source_type = (payload.get("source") or "clipboard").lower()
+            settings = Settings(
+                mode=payload.get("mode", "auto"),
+                dpi=int(payload.get("dpi", 220)),
+                upscale=float(payload.get("upscale", 1.0)),
+                model_size=payload.get("model", "small"),
+                lang=payload.get("lang", "ch"),
+            )
+            if source_type == "dir":
+                path = Path(payload.get("path") or "").expanduser()
+                if not path.is_dir():
+                    raise HTTPException(400, f"目录不存在：{path}")
+                source = FolderWatcher(path)
+                WATCH["path"] = str(path)
+            else:
+                source = ClipboardWatcher()
+                WATCH["path"] = None
+            WATCH["stop"] = threading.Event()
+            WATCH["source"] = source_type
+            WATCH["error"] = None
+            WATCH["count"] = 0
+            thread = threading.Thread(
+                target=_watch_worker, args=(source, settings, WATCH["stop"]), daemon=True
+            )
+            WATCH["thread"] = thread
+            thread.start()
+        return {"ok": True}
+
+    @app.delete("/api/watch")
+    def stop_watch() -> dict:
+        with WATCH_LOCK:
+            WATCH["stop"].set()
+            WATCH["source"] = None
+        return {"ok": True}
+
+    @app.get("/api/watch")
+    def watch_status() -> dict:
+        thread = WATCH["thread"]
+        return {
+            "running": bool(thread and thread.is_alive() and WATCH["source"]),
+            "source": WATCH["source"],
+            "path": WATCH["path"],
+            "latest_job": WATCH["latest_job"],
+            "count": int(WATCH["count"]),
+            "error": WATCH["error"],
+        }
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict:

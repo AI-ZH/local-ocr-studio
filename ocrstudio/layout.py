@@ -168,9 +168,9 @@ def _is_table_row(line: Line, unit: float) -> bool:
     return len(big) >= 2
 
 
-def build_paragraphs(boxes: list[TextBox], page_w: float) -> list[str]:
-    """输出分段文本（保留双栏顺序、段落边界）。"""
-    paragraphs: list[str] = []
+def build_blocks(boxes: list[TextBox], page_w: float) -> list[tuple[float, str]]:
+    """输出 [(y, 段落文本)]，y 用于和表格块一起排序。"""
+    paragraphs: list[tuple[float, str]] = []
     for column in _columns(boxes, 0.0, float(page_w)):
         lines = group_lines(column)
         if not lines:
@@ -188,7 +188,7 @@ def build_paragraphs(boxes: list[TextBox], page_w: float) -> list[str]:
             table_like = _is_table_row(line, unit)
             if not current:
                 if table_like:
-                    paragraphs.append(_lines_to_paragraph([line]))
+                    paragraphs.append((line.y0, _lines_to_paragraph([line])))
                 else:
                     current = [line]
                 continue
@@ -208,15 +208,20 @@ def build_paragraphs(boxes: list[TextBox], page_w: float) -> list[str]:
                 or (sentence_end and gap > 0.35 * unit)
             )
             if new_block:
-                paragraphs.append(_lines_to_paragraph(current))
+                paragraphs.append((current[0].y0, _lines_to_paragraph(current)))
                 current = [] if table_like else [line]
                 if table_like:
-                    paragraphs.append(_lines_to_paragraph([line]))
+                    paragraphs.append((line.y0, _lines_to_paragraph([line])))
             else:
                 current.append(line)
         if current:
-            paragraphs.append(_lines_to_paragraph(current))
-    return [p for p in paragraphs if p.strip()]
+            paragraphs.append((current[0].y0, _lines_to_paragraph(current)))
+    return [(y, t) for y, t in paragraphs if t.strip()]
+
+
+def build_paragraphs(boxes: list[TextBox], page_w: float) -> list[str]:
+    """只要段落文本的便利接口。"""
+    return [t for _, t in build_blocks(boxes, page_w)]
 
 
 def _lines_to_paragraph(lines: list[Line]) -> str:
@@ -226,5 +231,30 @@ def _lines_to_paragraph(lines: list[Line]) -> str:
     return text.strip()
 
 
-def page_text(boxes: list[TextBox], page_w: float) -> str:
-    return "\n\n".join(build_paragraphs(boxes, page_w))
+def table_text(table) -> str:
+    """表格转成制表符分隔的文本块，便于粘贴进 Excel。"""
+    return "\n".join("\t".join(cell for cell in row) for row in table.rows)
+
+
+def _in_table(box: TextBox, table) -> bool:
+    return table.x0 - 2 <= box.cx <= table.x1 + 2 and table.y0 - 2 <= box.cy <= table.y1 + 2
+
+
+def page_text(boxes: list[TextBox], page_w: float, tables=None) -> str:
+    """整页文本：正文按段落、表格按行列（制表符分隔），按纵向顺序合并。
+
+    表格区域会从正文里剔除，否则表格的列间隙会被误当成"分栏"，把一行拆成两段。
+    """
+    tables = list(tables or [])
+    if not tables:
+        return "\n\n".join(build_paragraphs(boxes, page_w))
+
+    table_boxes = [b for b in boxes if any(_in_table(b, t) for t in tables)]
+    keep = [b for b in boxes if not any(_in_table(b, t) for t in tables)]
+
+    blocks = build_blocks(keep, page_w) + [(t.y0, table_text(t)) for t in tables]
+    blocks.sort(key=lambda item: item[0])
+    text = "\n\n".join(t for _, t in blocks if t.strip())
+    if not keep and not table_boxes:
+        return text
+    return text

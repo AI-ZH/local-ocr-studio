@@ -42,8 +42,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-f",
         "--format",
-        default="pdf,svg,html,txt,md,json",
-        help="导出格式，逗号分隔：pdf,svg,html,txt,md,json",
+        default="pdf,svg,html,txt,md,json,xlsx",
+        help="导出格式，逗号分隔：pdf,svg,html,txt,md,json,xlsx",
     )
     parser.add_argument("--zip", action="store_true", help="识别完成后把输出打包成 zip")
     parser.add_argument("--version", action="version", version=f"Local OCR Studio {VERSION}")
@@ -56,6 +56,9 @@ def main(argv: list[str] | None = None) -> int:
         from .server import run_server
 
         return run_server(argv[1:])
+
+    if argv and argv[0] == "watch":
+        return run_watch(argv[1:])
 
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -83,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         export_txt="txt" in formats,
         export_md="md" in formats,
         export_json="json" in formats,
+        export_xlsx="xlsx" in formats,
     )
 
     out_root = Path(args.output).expanduser().resolve()
@@ -121,6 +125,93 @@ def main(argv: list[str] | None = None) -> int:
         print(f"已打包：{zip_path}")
 
     print(f"\n共 {len(files)} 个文件，{total_boxes} 行文本，输出目录：{out_root}")
+    return 0
+
+
+# ---------------------------------------------------------------------- #
+# 截图监听
+# ---------------------------------------------------------------------- #
+def run_watch(argv: list[str]) -> int:
+    import argparse
+    from datetime import datetime
+
+    from PIL import Image
+
+    from .watch import ClipboardWatcher, FolderWatcher, WatchOptions, watch_loop
+
+    parser = argparse.ArgumentParser(
+        prog="ocrstudio watch",
+        description="截图监听：剪贴板或文件夹里出现新图就自动识别（适合连续截图的场景）。",
+    )
+    source_group = parser.add_mutually_exclusive_group()
+    source_group.add_argument("--clipboard", action="store_true", help="监听剪贴板（Win+Shift+S 截图直接识别）")
+    source_group.add_argument("--dir", help="监听目录里新增的图片文件")
+    parser.add_argument("--recursive", action="store_true", help="递归监听子目录")
+    parser.add_argument("-o", "--output", default="ocr-watch", help="结果输出目录（默认 ocr-watch）")
+    parser.add_argument("-m", "--mode", default="auto", choices=list(MODE_LABELS))
+    parser.add_argument("--dpi", type=int, default=220)
+    parser.add_argument("--upscale", type=float, default=1.0)
+    parser.add_argument("--model", default="small", choices=list(MODEL_SIZES))
+    parser.add_argument("--lang", default="ch")
+    parser.add_argument("--copy", action="store_true", help="识别后把文字写回剪贴板，方便直接粘贴")
+    parser.add_argument("--interval", type=float, default=1.0, help="轮询间隔秒数（默认 1）")
+    parser.add_argument("-f", "--format", default="txt,json,svg,html,xlsx")
+    args = parser.parse_args(argv)
+
+    if not args.clipboard and not args.dir:
+        parser.error("请指定 --clipboard 或 --dir <目录>")
+
+    formats = {f.strip().lower() for f in args.format.split(",") if f.strip()}
+    settings = Settings(
+        mode=args.mode,
+        dpi=args.dpi,
+        upscale=args.upscale,
+        model_size=args.model,
+        lang=args.lang,
+        export_pdf="pdf" in formats,
+        export_svg="svg" in formats,
+        export_html="html" in formats,
+        export_txt="txt" in formats,
+        export_md="md" in formats,
+        export_json="json" in formats,
+        export_xlsx="xlsx" in formats,
+    )
+
+    out_root = Path(args.output).expanduser().resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    if args.clipboard:
+        source = ClipboardWatcher(interval=args.interval)
+        label = "剪贴板（Win+Shift+S 或 Cmd+Ctrl+Shift+4 截图后会立即识别）"
+    else:
+        source = FolderWatcher(Path(args.dir), recursive=args.recursive)
+        label = f"目录 {Path(args.dir).expanduser()}"
+
+    print(f"Local OCR Studio {VERSION} · 截图监听已启动")
+    print(f"  监听对象：{label}")
+    print(f"  输出目录：{out_root}")
+    print(f"  识别模式：{MODE_LABELS[args.mode]} · 模型 {args.model} · DPI {args.dpi}")
+    print("  按 Ctrl+C 退出\n")
+
+    counter = {"n": 0}
+
+    def _process(item):
+        counter["n"] += 1
+        image = item if isinstance(item, Image.Image) else None
+        stem = datetime.now().strftime("%H%M%S")
+        sub = out_root / f"{counter['n']:03d}_{stem}"
+        sub.mkdir(parents=True, exist_ok=True)
+        if image is not None:
+            raw_path = sub / "capture.png"
+            image.save(raw_path)
+            doc, outputs = process_file(raw_path, settings, sub)
+        else:
+            doc, outputs = process_file(Path(item), settings, sub)
+        return doc.text, outputs
+
+    try:
+        watch_loop(source, _process, WatchOptions(out_dir=out_root, copy_back=args.copy), interval=args.interval)
+    except KeyboardInterrupt:
+        print("\n已退出监听")
     return 0
 
 

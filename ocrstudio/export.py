@@ -6,7 +6,7 @@ import base64
 import html
 import io
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PIL import Image
@@ -23,6 +23,7 @@ class PageResult:
     dpi: int = 220
     text: str = ""
     elapse: float = 0.0
+    tables: list = field(default_factory=list)   # list[table.Table]
 
     @property
     def width(self) -> int:
@@ -53,12 +54,17 @@ class DocResult:
     def box_count(self) -> int:
         return sum(len(p.boxes) for p in self.pages)
 
+    @property
+    def table_count(self) -> int:
+        return sum(len(getattr(p, "tables", []) or []) for p in self.pages)
+
     def summary(self) -> dict:
         return {
             "source": self.source,
             "kind": self.kind,
             "pages": self.page_count,
             "boxes": self.box_count,
+            "tables": self.table_count,
             "chars": len(self.text),
             "elapse": round(self.elapse, 2),
             "settings": self.settings,
@@ -97,6 +103,7 @@ def to_json(doc: DocResult) -> str:
                 "dpi": p.dpi,
                 "text": p.text,
                 "lines": [b.to_dict() for b in p.boxes],
+                "tables": [t.to_dict() for t in (getattr(p, "tables", None) or [])],
             }
             for p in doc.pages
         ],
@@ -250,6 +257,13 @@ def save_all(doc: DocResult, out_dir: str | Path, settings) -> dict[str, str]:
             p = out_dir / f"{stem}{suffix}.svg"
             p.write_text(to_svg(page), encoding="utf-8")
             files[f"svg{suffix or '_p1'}"] = str(p)
+
+    if getattr(settings, "export_xlsx", True) and doc.table_count:
+        from .table import write_xlsx
+
+        p = out_dir / f"{stem}_tables.xlsx"
+        if write_xlsx([t for page in doc.pages for t in (getattr(page, "tables", None) or [])], p):
+            files["xlsx"] = str(p)
 
     if getattr(settings, "export_html", True):
         p = out_dir / f"{stem}.html"

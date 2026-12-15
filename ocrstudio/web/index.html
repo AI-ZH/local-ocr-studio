@@ -84,6 +84,7 @@
         <label class="check"><input type="checkbox" data-format="txt" checked> TXT 纯文本</label>
         <label class="check"><input type="checkbox" data-format="md" checked> Markdown</label>
         <label class="check"><input type="checkbox" data-format="json" checked> JSON（含坐标与置信度）</label>
+        <label class="check"><input type="checkbox" data-format="xlsx" checked> Excel 表格（.xlsx，识别到的表格）</label>
       </fieldset>
     </section>
 
@@ -99,6 +100,20 @@
       </div>
       <button class="primary" id="start" disabled>开始识别</button>
       <p class="privacy">文件只在本机处理，不上传任何服务器。</p>
+    </section>
+
+    <section class="card watch">
+      <div class="card-head">
+        <h2>截图监听 <span class="count" id="watch-badge">关</span></h2>
+      </div>
+      <p class="hint">开启后自动识别新截图，结果直接出现在右侧，不用每次点“开始识别”。</p>
+      <label class="check"><input type="radio" name="watch-source" value="clipboard" checked> 监听剪贴板（截图 / 复制图片）</label>
+      <label class="check"><input type="radio" name="watch-source" value="dir"> 监听文件夹里的新图片</label>
+      <input type="text" id="watch-dir" placeholder="文件夹路径，例如 D:\截图 或 ~/Pictures" disabled>
+      <div class="watch-actions">
+        <button class="ghost" id="watch-toggle">开始监听</button>
+        <span class="hint" id="watch-status">未开启</span>
+      </div>
     </section>
   </aside>
 

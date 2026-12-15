@@ -9,3 +9,4 @@ pypdf>=4.0.0            # PDF 结构处理与元数据
 fastapi>=0.110.0        # 本地 Web 服务
 uvicorn>=0.27.0
 python-multipart>=0.0.9 # 表单/文件上传
+openpyxl>=3.1.0         # 表格导出 .xlsx（MIT）

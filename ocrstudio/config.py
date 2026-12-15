@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -84,6 +85,7 @@ class Settings:
     export_txt: bool = True
     export_md: bool = True
     export_json: bool = True
+    export_xlsx: bool = True       # 表格 → Excel（识别到表格时才生成）
 
     extra_params: dict = field(default_factory=dict)
 
@@ -136,6 +138,12 @@ def project_root() -> Path:
 
 
 def web_dir() -> Path:
+    """前端静态资源目录；PyInstaller 单文件包里位于解压出的 _MEIPASS 下。"""
+    packed = getattr(sys, "_MEIPASS", None)  # noqa: B009  PyInstaller 运行时注入
+    if packed:
+        candidate = Path(packed) / "ocrstudio" / "web"
+        if candidate.is_dir():
+            return candidate
     return Path(__file__).resolve().parent / "web"
 
 
