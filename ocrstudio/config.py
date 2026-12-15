@@ -86,6 +86,7 @@ class Settings:
     export_md: bool = True
     export_json: bool = True
     export_xlsx: bool = True       # 表格 → Excel（识别到表格时才生成）
+    stitch_tables: bool = True     # 跨页的同一张表合并成一张（多页 PDF）
 
     extra_params: dict = field(default_factory=dict)
 

@@ -67,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="导出格式，逗号分隔：pdf,svg,html,txt,md,json,xlsx",
     )
     parser.add_argument("--zip", action="store_true", help="识别完成后把输出打包成 zip")
+    parser.add_argument("--no-stitch", action="store_true", help="不合并跨页表格（默认会把同一张表接回来）")
     parser.add_argument("--version", action="version", version=f"Local OCR Studio {VERSION}")
     return parser
 
@@ -109,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         export_md="md" in formats,
         export_json="json" in formats,
         export_xlsx="xlsx" in formats,
+        stitch_tables=not args.no_stitch,
     )
 
     out_root = Path(args.output).expanduser().resolve()
@@ -178,6 +180,7 @@ def run_watch(argv: list[str]) -> int:
     parser.add_argument("--copy", action="store_true", help="识别后把文字写回剪贴板，方便直接粘贴")
     parser.add_argument("--interval", type=float, default=1.0, help="轮询间隔秒数（默认 1）")
     parser.add_argument("-f", "--format", default="txt,json,svg,html,xlsx")
+    parser.add_argument("--no-stitch", action="store_true", help="不合并跨页表格")
     args = parser.parse_args(argv)
 
     if not args.clipboard and not args.dir:
@@ -197,6 +200,7 @@ def run_watch(argv: list[str]) -> int:
         export_md="md" in formats,
         export_json="json" in formats,
         export_xlsx="xlsx" in formats,
+        stitch_tables=not args.no_stitch,
     )
 
     out_root = Path(args.output).expanduser().resolve()

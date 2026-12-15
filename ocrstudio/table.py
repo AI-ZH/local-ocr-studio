@@ -7,7 +7,7 @@
 4. 列数稳定、且多数行有 ≥2 个非空格的行块，判为表格。
 
 这个做法对**有框线或对齐良好的表**（报价单、清单、报表）效果好；
-跨页合并、单元格内多行、手工排得歪的表会退化，属于已知限制。
+跨页的同一张表由 `stitch.py` 负责合并；单元格内多行、手工排得歪的表会退化，属于已知限制。
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ class Table:
     y0: float
     x1: float
     y1: float
+    # 每列的左右边界，用于判断"下一页的表和这一页的是不是同一张"（跨页拼接）
+    cols: list[tuple[float, float]] = field(default_factory=list)
 
     @property
     def n_rows(self) -> int:
@@ -46,6 +48,7 @@ class Table:
             "rows_count": self.n_rows,
             "cols_count": self.n_cols,
             "bbox": [round(self.x0, 1), round(self.y0, 1), round(self.x1, 1), round(self.y1, 1)],
+            "cols": [[round(a, 1), round(b, 1)] for a, b in self.cols],
         }
 
 
@@ -86,26 +89,38 @@ def _line_text(boxes: list[TextBox]) -> str:
     return out.strip()
 
 
-def _column_bands(boxes: list[TextBox], x_lo: float, x_hi: float, unit: float) -> list[tuple[float, float]]:
-    """用纵向空白投影切出列区间：表格的列之间一定有贯穿整块的空白带。"""
+def _column_bands(
+    rows: list[list[TextBox]], x_lo: float, x_hi: float, unit: float
+) -> list[tuple[float, float]]:
+    """用纵向空白投影切出列区间：表格的列之间一定有贯穿整块的空白带。
+
+    按"行覆盖数"统计而不是"框个数"：只要某条竖带在多数行里是空的，就算列间隙。
+    这样即使块里混进一行横跨多列的标题（或备注），也不会把整张表的列切没了。
+    """
     width = max(1.0, x_hi - x_lo)
     bin_w = max(1.5, unit / 16.0)
     n_bins = max(1, int(width / bin_w) + 1)
     cover = [0] * n_bins
+    n_rows = max(1, len(rows))
 
     def idx(x: float) -> int:
         return max(0, min(n_bins - 1, int((x - x_lo) / bin_w)))
 
-    for box in boxes:
-        for i in range(idx(box.x0), idx(box.x1) + 1):
+    for row in rows:
+        touched: set[int] = set()
+        for box in row:
+            touched.update(range(idx(box.x0), idx(box.x1) + 1))
+        for i in touched:
             cover[i] += 1
 
+    # 覆盖行数少于 60% 的竖带视为间隙（容忍跨列的标题行、单元格内换行）
+    limit = max(1, int(round(0.6 * n_rows)))
     # 量化会把间隙两头各吃掉不到一个 bin，阈值减 1 作为容差
     min_gap_bins = max(2, int(max(5.0, 0.45 * unit) / bin_w) - 1)
     bands: list[tuple[float, float]] = []
     run_start = None
     for i, c in enumerate(cover):
-        if c == 0:
+        if c < limit:
             run_start = i if run_start is None else run_start
             continue
         if run_start is not None:
@@ -183,7 +198,7 @@ def detect_tables(
         block_boxes = [b for line in block for b in line.boxes]
         x_lo = min(b.x0 for b in block_boxes)
         x_hi = max(b.x1 for b in block_boxes)
-        cols = _column_bands(block_boxes, x_lo, x_hi, unit)
+        cols = _column_bands([line.boxes for line in block], x_lo, x_hi, unit)
         if len(cols) < min_cols:
             continue
 
@@ -219,6 +234,7 @@ def detect_tables(
                 x1=cols[keep[-1]][1],
                 y0=block[0].y0,
                 y1=block[-1].y1,
+                cols=[tuple(cols[i]) for i in keep],
             )
         )
     return tables
@@ -244,7 +260,8 @@ def write_xlsx(tables: list[Table], out_path, sheet_prefix: str = "表") -> bool
     thin = Side(style="thin", color="D9D9D9")
 
     for idx, table in enumerate(tables, 1):
-        name = f"{sheet_prefix}{idx}"
+        page_label = getattr(table, "page_label", "") or ""
+        name = f"{sheet_prefix}{idx}" + (f"（{page_label}）" if page_label else "")
         ws = wb.create_sheet(title=name[:31])
         for r, row in enumerate(table.rows, 1):
             for c, value in enumerate(row, 1):
@@ -259,6 +276,10 @@ def write_xlsx(tables: list[Table], out_path, sheet_prefix: str = "表") -> bool
             ws.column_dimensions[get_column_letter(c)].width = min(48, max(8, longest + 2))
         if table.n_rows > 1:
             ws.freeze_panes = "A2"
+        parts = int(getattr(table, "parts", 1) or 1)
+        if parts > 1:
+            ws.sheet_properties.tabColor = "4C7DF0"  # 跨页合并的表标个颜色，便于核对
+            ws.print_title_rows = "1:1"
 
     if not wb.sheetnames:
         return False

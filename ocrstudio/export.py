@@ -58,6 +58,13 @@ class DocResult:
     def table_count(self) -> int:
         return sum(len(getattr(p, "tables", []) or []) for p in self.pages)
 
+    @property
+    def stitched_tables(self) -> list:
+        """跨页合并后的表格；只有一页时就是本页表格。"""
+        from .stitch import stitch_pages
+
+        return stitch_pages(self.pages)
+
     def summary(self) -> dict:
         return {
             "source": self.source,
@@ -65,6 +72,7 @@ class DocResult:
             "pages": self.page_count,
             "boxes": self.box_count,
             "tables": self.table_count,
+            "tables_merged": len(self.stitched_tables),
             "chars": len(self.text),
             "elapse": round(self.elapse, 2),
             "settings": self.settings,
@@ -95,6 +103,10 @@ def to_json(doc: DocResult) -> str:
         "kind": doc.kind,
         "elapse_sec": round(doc.elapse, 3),
         "settings": doc.settings,
+        "tables_merged": [
+            {"pages": t.pages, "parts": t.parts, "rows_count": t.n_rows, "cols_count": t.n_cols}
+            for t in doc.stitched_tables
+        ],
         "pages": [
             {
                 "index": p.index,
@@ -262,7 +274,11 @@ def save_all(doc: DocResult, out_dir: str | Path, settings) -> dict[str, str]:
         from .table import write_xlsx
 
         p = out_dir / f"{stem}_tables.xlsx"
-        if write_xlsx([t for page in doc.pages for t in (getattr(page, "tables", None) or [])], p):
+        if getattr(settings, "stitch_tables", True):
+            tables = doc.stitched_tables
+        else:
+            tables = [t for page in doc.pages for t in (getattr(page, "tables", None) or [])]
+        if write_xlsx(tables, p):
             files["xlsx"] = str(p)
 
     if getattr(settings, "export_html", True):
