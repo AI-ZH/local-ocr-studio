@@ -44,12 +44,67 @@ def _clipboard_image() -> Image.Image | None:
     return None
 
 
+def _win_copy_text(text: str) -> bool:
+    """Windows 写剪贴板：直接调 Win32 API（CF_UNICODETEXT）。
+
+    不能用 `clip` 管道：它按控制台的区域编码（cp936/cp1252）解码标准输入，
+    喂 UTF-16 字节进去会被当成 ANSI，粘出来是乱码——这一点在 CI 里实测复现过。
+    走 ctypes 没有依赖，也不受控制台代码页影响。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+
+    payload = text.encode("utf-16-le") + b"\x00\x00"
+    opened = False
+    for _ in range(10):  # 剪贴板可能被别的进程短暂占用
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.05)
+    if not opened:
+        return False
+    try:
+        if not user32.EmptyClipboard():
+            return False
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(payload))
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, payload, len(payload))
+        finally:
+            kernel32.GlobalUnlock(handle)
+        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+            return False
+        return True  # 所有权已交给系统，不能自己释放
+    finally:
+        user32.CloseClipboard()
+
+
 def copy_text(text: str) -> bool:
-    """把文本写回剪贴板（不引入额外依赖，直接调用各平台命令）。"""
+    """把文本写回剪贴板（不引入额外依赖）。"""
     if not text:
         return False
     try:
         if sys.platform.startswith("win"):
+            if _win_copy_text(text):
+                return True
             proc = subprocess.Popen("clip", stdin=subprocess.PIPE, shell=True)
             proc.communicate(text.encode("utf-16le"))
             return proc.returncode == 0
