@@ -64,8 +64,10 @@ jobs:
         include:
           - os: windows-latest
             artifact: ocrstudio-windows
-          - os: macos-13
-            artifact: ocrstudio-macos-x64
+          # macOS 目标：本项目所在账号的 macOS runner 目前排队不生效（长期 queued），
+          # 先只在真需要的场景手工加回来，或在自己 Mac 上跑 python packaging/build.py。
+          # - os: macos-13
+          #   artifact: ocrstudio-macos-x64
           - os: ubuntu-22.04
             artifact: ocrstudio-linux
     runs-on: ${{ matrix.os }}

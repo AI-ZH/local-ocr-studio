@@ -110,7 +110,9 @@ python packaging/build.py          # 产物在 dist/ocrstudio.exe（Windows）
 双击产物即启动本地界面；也可在命令行当 CLI 用：`ocrstudio report.pdf -o out`。
 体积约 130–160 MB（内含 ONNX Runtime、OpenCV 与 OCR 模型），属正常范围。
 Windows 需要在 Windows 上打包，macOS 需要 macOS，交叉编译不可行；
-GitHub Actions 的打包配置见 `.github/workflows/build.yml`（三平台矩阵 + Windows 剪贴板实机自检）。
+GitHub Actions 的打包配置见 `.github/workflows/build.yml`：Windows 与 Linux 由 CI 自动出包并跑冒烟识别，
+另有一个 Windows 剪贴板端到端作业（往剪贴板塞图 → 监听 → OCR → 回写 → 回读校验）。
+macOS 目标已注释掉——需要 macOS 版时，直接在自己 Mac 上 `python packaging/build.py`。
 
 Windows 用户可双击 `scripts/start.bat`，macOS / Linux 用 `./scripts/start.sh`（首次会自动建虚拟环境并装依赖）。
 
