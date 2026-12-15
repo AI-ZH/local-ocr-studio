@@ -234,6 +234,7 @@ def create_app() -> FastAPI:
         device: str = Form("cpu"),
         formats: str = Form("pdf,svg,html,txt,md,json,xlsx"),
         stitch: str = Form("1"),
+        guess_merges: str = Form("1"),
     ) -> JSONResponse:
         if not files:
             raise HTTPException(400, "没有收到文件")
@@ -255,6 +256,7 @@ def create_app() -> FastAPI:
             export_json="json" in chosen,
             export_xlsx="xlsx" in chosen,
             stitch_tables=str(stitch).lower() not in {"0", "false", ""},
+            guess_merges=str(guess_merges).lower() not in {"0", "false", ""},
         )
 
         job_id = uuid.uuid4().hex[:12]

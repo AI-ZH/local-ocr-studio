@@ -76,7 +76,10 @@ def _ocr_page(engine: OCREngine, index: int, image: Image.Image, dpi: int) -> Pa
     t0 = time.time()
     boxes = engine.recognize(prepared)
     try:
-        tables = detect_tables(boxes, prepared.width, prepared.height, image=prepared)
+        tables = detect_tables(
+            boxes, prepared.width, prepared.height, image=prepared,
+            guess_merges=engine.settings.guess_merges,
+        )
     except Exception:  # 表格重建失败不应拖垮整页识别
         tables = []
     text = page_text(boxes, prepared.width, tables)

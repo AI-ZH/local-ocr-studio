@@ -68,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--zip", action="store_true", help="识别完成后把输出打包成 zip")
     parser.add_argument("--no-stitch", action="store_true", help="不合并跨页表格（默认会把同一张表接回来）")
+    parser.add_argument(
+        "--no-guess-merges",
+        action="store_true",
+        help="无框线表格不推断合并单元格（默认会按「文字落在跨格中线上」还原）",
+    )
     parser.add_argument("--version", action="version", version=f"Local OCR Studio {VERSION}")
     return parser
 
@@ -111,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         export_json="json" in formats,
         export_xlsx="xlsx" in formats,
         stitch_tables=not args.no_stitch,
+        guess_merges=not args.no_guess_merges,
     )
 
     out_root = Path(args.output).expanduser().resolve()
@@ -181,6 +187,9 @@ def run_watch(argv: list[str]) -> int:
     parser.add_argument("--interval", type=float, default=1.0, help="轮询间隔秒数（默认 1）")
     parser.add_argument("-f", "--format", default="txt,json,svg,html,xlsx")
     parser.add_argument("--no-stitch", action="store_true", help="不合并跨页表格")
+    parser.add_argument(
+        "--no-guess-merges", action="store_true", help="无框线表格不推断合并单元格"
+    )
     args = parser.parse_args(argv)
 
     if not args.clipboard and not args.dir:
@@ -201,6 +210,7 @@ def run_watch(argv: list[str]) -> int:
         export_json="json" in formats,
         export_xlsx="xlsx" in formats,
         stitch_tables=not args.no_stitch,
+        guess_merges=not args.no_guess_merges,
     )
 
     out_root = Path(args.output).expanduser().resolve()

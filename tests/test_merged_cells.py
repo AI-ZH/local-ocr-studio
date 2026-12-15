@@ -136,3 +136,66 @@ def test_grid_lines_recover_vertical_merge():
     t = tables[0]
     assert (1, 1, 2, 1) in t.merges
     assert t.rows[0][0] == "办公设备" and t.rows[1][0] == ""
+
+
+# ---------------------------------------------------------------------- #
+# 无框线的表：按"文字落在跨格中线上"推断（保守规则，宁可漏）
+# ---------------------------------------------------------------------- #
+def _borderless_boxes():
+    # 列：40-120 / 160-240 / 280-360 / 420-500；表头第 3、4 列合并，文字中心在 390
+    return [
+        box(45, 100, 115, 138, "序号"),
+        box(165, 100, 235, 138, "名称"),
+        box(330, 100, 450, 138, "金额(元)"),
+        box(45, 160, 115, 198, "1"),
+        box(165, 160, 235, 198, "扫描枪"),
+        box(285, 160, 355, 198, "1,280"),
+        box(425, 160, 495, 198, "15,360"),
+        box(45, 220, 115, 258, "2"),
+        box(165, 220, 235, 258, "高拍仪"),
+        box(285, 220, 355, 258, "2,150"),
+        box(425, 220, 495, 258, "12,900"),
+    ]
+
+
+def test_borderless_header_span_is_recovered():
+    tables = detect_tables(_borderless_boxes(), 1000, 800)
+    assert len(tables) == 1
+    t = tables[0]
+    assert (1, 3, 1, 2) in t.merges
+    assert t.rows[0][2] == "金额(元)" and t.rows[0][3] == ""
+    # 数据行不能被并进去
+    assert t.rows[1][2] == "1,280" and t.rows[1][3] == "15,360"
+
+
+def test_borderless_normal_centered_text_is_not_merged():
+    boxes = [
+        box(50, 100, 130, 138, "序号"), box(150, 100, 230, 138, "名称"),
+        box(250, 100, 330, 138, "数量"), box(350, 100, 430, 138, "金额"),
+        box(60, 160, 120, 198, "1"), box(160, 160, 220, 198, "扫描枪"),
+        box(260, 160, 320, 198, "12"), box(360, 160, 420, 198, "15360"),
+    ]
+    tables = detect_tables(boxes, 1000, 800)
+    assert len(tables) == 1
+    assert tables[0].merges == []
+
+
+def test_borderless_vertical_span_is_recovered():
+    rows = [(100, 138), (160, 198), (220, 258)]
+    boxes = [
+        box(50, 100, 130, 138, "类别"),
+        box(150, 100, 230, 138, "名称"),
+        box(250, 100, 330, 138, "数量"),
+        # 纵向合并：文字落在第 2、3 行中间（179 + 239)/2 = 209
+        box(60, 190, 120, 228, "办公设备"),
+        box(160, 160, 220, 198, "扫描枪"),
+        box(260, 160, 320, 198, "12"),
+        box(160, 220, 220, 258, "高拍仪"),
+        box(260, 220, 320, 258, "6"),
+        box(60, 100, 120, 138, "类别2"),
+    ]
+    tables = detect_tables(boxes, 1000, 800)
+    assert len(tables) == 1
+    t = tables[0]
+    assert (2, 1, 2, 1) in t.merges
+    assert t.rows[1][0] == "办公设备" and t.rows[2][0] == ""

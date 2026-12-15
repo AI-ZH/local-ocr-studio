@@ -125,10 +125,11 @@ def _column_bands(
 
     # 量化会把间隙两头各吃掉不到一个 bin，阈值减 1 作为容差
     min_gap_bins = max(2, int(max(5.0, 0.45 * unit) / bin_w) - 1)
+    gap_thresh = 0
     bands: list[tuple[float, float]] = []
     run_start = None
     for i, c in enumerate(cover):
-        if c == 0:
+        if c <= gap_thresh:
             run_start = i if run_start is None else run_start
             continue
         if run_start is not None:
@@ -436,6 +437,91 @@ def _grid_tables(boxes: list[TextBox], image) -> list[Table]:
     ]
 
 
+def _detect_center_merges(
+    rows: list[list[str]],
+    cols: list[tuple[float, float]],
+    block: list[tuple[list[TextBox], float, float]],
+    strays: list[TextBox],
+    refilled: dict[tuple[int, int], TextBox],
+    unit: float,
+) -> list[tuple[int, int, int, int]]:
+    """无框线表格里的合并单元格：靠"文字正好落在跨格区间的中线上"判断。
+
+    只有同时满足下面几条才认，宁可漏也不猜错：
+    1. 被跨的邻格必须是空的（绝不覆盖已有数据）；
+    2. 文字中心与"跨格区间中点"的偏差 < min(0.12×区间宽, 0.6×字高)；
+    3. 它离"自己所在一列的中点"明显更远，否则就是普通的列内居中文字；
+    4. 文字不能几乎铺满整个跨度（那种本来就是这一段的文字）。
+    竖向合并同理：文字落在相邻两行的中点之间，且上下两格为空。
+    """
+    merges: list[tuple[int, int, int, int]] = []
+    if not rows or len(cols) < 2:
+        return merges
+
+    # ---- 横向：文字横跨几个空列（可能向左、向右，也可能两边都跨）----
+    for r, row in enumerate(rows):
+        if r >= len(block):
+            break
+        row_boxes, _, _ = block[r]
+        for c, text in enumerate(row):
+            if not text:
+                continue
+            here = [b for b in row_boxes if _assign(b, cols) == c]
+            if len(here) != 1:
+                continue
+            b = here[0]
+            best: tuple[int, int] | None = None
+            for i in range(max(0, c - 3), c + 1):
+                for j in range(c, min(len(cols) - 1, c + 3) + 1):
+                    if j - i < 1:
+                        continue
+                    if any(row[k] for k in range(i, j + 1) if k != c):
+                        continue
+                    left, right = cols[i][0], cols[j][1]
+                    if right - left <= 0:
+                        continue
+                    mid = (left + right) / 2.0
+                    tol = min(0.12 * (right - left), 0.6 * unit)
+                    if abs(b.cx - mid) > tol:
+                        continue
+                    own_mid = (cols[c][0] + cols[c][1]) / 2.0
+                    if abs(b.cx - own_mid) < 0.35 * abs(b.cx - mid) + 0.5 * unit:
+                        continue
+                    if b.x1 - b.x0 > 0.92 * (right - left):
+                        continue
+                    if best is None or (j - i) > (best[1] - best[0]):
+                        best = (i, j)
+            if best is not None:
+                merges.append((r + 1, best[0] + 1, 1, best[1] - best[0] + 1))
+
+    # ---- 竖向：整行只有一个格子的文字，落在相邻两行的中间 ----
+    centers = [((y0 + y1) / 2.0) for _, y0, y1 in block]
+    for b in strays:
+        c = _assign(b, cols)
+        if c is None:
+            continue
+        for i in range(len(block) - 1):
+            if not (block[i][2] - 0.1 * unit <= b.cy <= block[i + 1][1] + 0.1 * unit):
+                continue
+            spacing = centers[i + 1] - centers[i]
+            if spacing < 1.2 * unit:
+                break
+            mid = (centers[i] + centers[i + 1]) / 2.0
+            if abs(b.cy - mid) > min(0.35 * unit, 0.3 * spacing):
+                break
+            above = rows[i][c] if c < len(rows[i]) else ""
+            below = rows[i + 1][c] if c < len(rows[i + 1]) else ""
+            # 上面那格可能已经被"孤儿补回"塞了它自己，这种情况才算空
+            if above and refilled.get((i, c)) is not b:
+                break
+            if below and refilled.get((i + 1, c)) is not b:
+                break
+            merges.append((i + 1, c + 1, 2, 1))
+            break
+
+    return merges
+
+
 def detect_tables(
     boxes: list[TextBox],
     page_w: float,
@@ -443,6 +529,7 @@ def detect_tables(
     min_rows: int = MIN_ROWS,
     min_cols: int = MIN_COLS,
     image=None,
+    guess_merges: bool = True,
 ) -> list[Table]:
     """从一页的文本框里抽出所有表格。
 
@@ -528,6 +615,7 @@ def detect_tables(
         # 合并单元格里的文字常常"浮"在几行中间，单独成行、不满足候选行条件，
         # 会被漏掉。把表格范围内没被任何格子用到的框按最近行补回去，避免丢数据。
         used = {id(b) for g in kept_grid for slot in g for b in slot}
+        refilled: dict[tuple[int, int], TextBox] = {}
         x_left, x_right = cols[0][0], cols[-1][1]
         y_top, y_bottom = kept_bands[0][0], kept_bands[-1][1]
         for extra in sorted(boxes, key=lambda b: b.cy):
@@ -543,29 +631,85 @@ def detect_tables(
             nearest, nearest_i = gaps[0]
             if nearest > unit:
                 continue
-            # 并列时取靠上的那一行：合并单元格的文字居中，值应落在首行
-            best_i = min(i for gap, i in gaps if gap <= nearest + 0.25 * unit)
             col = _assign(extra, cols)
-            if col is None or kept_grid[best_i][col]:
+            if col is None:
                 continue
+            # 就近放，但优先放到空着的格子里：合并单元格的文字居中时，
+            # 往往同时在上下两行的"间隙"里，落到已被占用的那行就会丢字。
+            cand = [
+                i for gap, i in gaps if gap <= nearest + 0.25 * unit and not kept_grid[i][col]
+            ]
+            if not cand:
+                continue
+            # 上下都空时取靠上的那一行：合并单元格的文字居中，值应落在合并区间的首行
+            best_i = min(cand)
             kept_grid[best_i][col] = [extra]
             rows[best_i][col] = _line_text(kept_grid[best_i][col])
+            refilled[(best_i, col)] = extra
 
         filled = sum(1 for r in rows if sum(1 for c in r if c) >= min_cols)
         if filled < min_rows or filled / len(rows) < 0.6:
             continue
 
-        # 去掉全空列
+        # 去掉全空列（居中合并的判据基于完整列，先留一份再裁列）
+        rows_before_trim = [list(r) for r in rows]
+        used_ids = {id(b) for (bs, _, _) in block for b in bs}
+        strays = [
+            b
+            for b in boxes
+            if id(b) not in used_ids and block[0][1] - unit <= b.cy <= block[-1][2] + unit
+        ]
         keep = [i for i in range(len(cols)) if any(r[i] for r in rows)]
         if len(keep) < min_cols:
             continue
         remap1 = {old + 1: new + 1 for new, old in enumerate(keep)}
         rows = [[r[i] for i in keep] for r in rows]
+        raw_merges = _detect_merges(kept_grid, kept_bands, cols)
+        if guess_merges:
+            raw_merges += _detect_center_merges(rows_before_trim, cols, block, strays, refilled, unit)
         merges = [
             (r, remap1[c], rs, cs)
-            for (r, c, rs, cs) in _detect_merges(kept_grid, kept_bands, cols)
+            for (r, c, rs, cs) in raw_merges
             if c in remap1 and all((c + k) in remap1 for k in range(cs)) and r + rs - 1 <= len(rows)
         ]
+
+        # 合并单元格占着但自己没字的列（比如横跨"单价|金额"的表头），
+        # 合并区间本身已经表达了它，单独留一列会让 Excel 多出一条空列。
+        anchored = {m[1] for m in merges}
+        covered = {c for (_, c0, _, cs) in merges for c in range(c0, c0 + cs)}
+        drop = {
+            j
+            for j in range(1, len(rows[0]) + 1)
+            if j in covered and j not in anchored and not any(r[j - 1] for r in rows)
+        }
+        if drop:
+            order = [j for j in range(1, len(rows[0]) + 1) if j not in drop]
+            rows = [[r[j - 1] for j in order] for r in rows]
+            remap2 = {old: new + 1 for new, old in enumerate(order)}
+            fixed = []
+            for (r0, c0, rs, cs) in merges:
+                cols_in = [c for c in range(c0, c0 + cs) if c in remap2]
+                if not cols_in:
+                    continue
+                fixed.append((r0, remap2[min(cols_in)], rs, len(cols_in)))
+            merges = sorted(set(fixed))
+            keep = [c for j, c in enumerate(keep, 1) if j not in drop]
+
+        # 合并区间的文字统一放到左上角（Excel 的合并单元格就是这么存的）
+        for (r0, c0, rs, cs) in merges:
+            r, c = r0 - 1, c0 - 1
+            if rows[r][c]:
+                continue
+            for rr in range(r, min(r + rs, len(rows))):
+                hit = [
+                    cc
+                    for cc in range(c, min(c + cs, len(rows[rr])))
+                    if rows[rr][cc]
+                ]
+                if hit:
+                    rows[r][c] = rows[rr][hit[0]]
+                    rows[rr][hit[0]] = ""
+                    break
 
         tables.append(
             Table(

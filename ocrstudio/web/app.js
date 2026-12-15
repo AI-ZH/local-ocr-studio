@@ -103,6 +103,7 @@ async function start() {
   fd.append('upscale', $('#upscale').value);
   fd.append('lang', $('#lang').value);
   fd.append('formats', formats());
+  fd.append('guess_merges', $('#guess-merges')?.checked ? '1' : '0');
 
   state.files.forEach((f) => { f.state = 'pending'; });
   renderFiles();
