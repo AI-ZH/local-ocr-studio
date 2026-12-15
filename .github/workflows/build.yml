@@ -1,0 +1,120 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e . openpyxl pytest
+      - run: pytest -q
+
+  # 真实 Windows 剪贴板链路：放一张图进剪贴板 → 监听 → OCR → 回写剪贴板 → 回读校验
+  clipboard:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e . openpyxl
+      - name: 生成测试图并放进剪贴板
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ci-assets | Out-Null
+          python -c "from PIL import Image, ImageDraw, ImageFont; import glob; f=[p for p in glob.glob('C:/Windows/Fonts/msyh.ttc')]; font=ImageFont.truetype(f[0], 48) if f else None; im=Image.new('RGB',(900,260),'white'); d=ImageDraw.Draw(im); d.text((40,60),'剪贴板监听测试 clipboard ok',fill='black',font=font); d.text((40,150),'第二行文字 123456',fill='black',font=font); im.save('ci-assets/clip.png')"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $img = [System.Drawing.Image]::FromFile((Resolve-Path 'ci-assets/clip.png'))
+          [System.Windows.Forms.Clipboard]::SetImage($img)
+          $img.Dispose()
+          Write-Host "已把测试图放入剪贴板"
+      - name: 跑剪贴板监听自检
+        run: python scripts/check_clipboard.py --timeout 30 --expect 剪贴板
+      - name: 校验文字回写剪贴板
+        shell: pwsh
+        run: |
+          python -c "from ocrstudio.watch import copy_text; import sys; sys.exit(0 if copy_text('剪贴板回写成功') else 1)"
+          $text = Get-Clipboard
+          Write-Host "剪贴板内容：$text"
+          if ($text -notmatch '剪贴板回写成功') { throw "文字没有写回剪贴板" }
+
+  package:
+    needs: [test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: ocrstudio-windows
+          - os: macos-14
+            artifact: ocrstudio-macos-arm64
+          - os: ubuntu-22.04
+            artifact: ocrstudio-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e . pyinstaller
+      - name: 打包
+        run: python packaging/build.py
+      - name: 冒烟测试（Windows：双平台 exe 必须真能识别）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\dist\ocrstudio.exe --version
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          python -c "from PIL import Image, ImageDraw, ImageFont; im=Image.new('RGB',(900,220),'white'); d=ImageDraw.Draw(im); d.text((40,60),'packaged exe smoke test 123456',fill='black'); im.save('smoke.png')"
+          .\dist\ocrstudio.exe smoke.png -o smoke --format txt
+          if (-not (Test-Path smoke\ocr.txt)) { throw "没有产出 ocr.txt" }
+          Get-Content smoke\ocr.txt
+      - name: 冒烟测试（类 Unix）
+        if: runner.os != 'Windows'
+        run: |
+          ./dist/ocrstudio --version
+          python -c "from PIL import Image, ImageDraw; im=Image.new('RGB',(700,200),'white'); ImageDraw.Draw(im).text((30,60),'smoke test 123',fill='black'); im.save('smoke.png')"
+          ./dist/ocrstudio smoke.png -o smoke --format txt
+          test -s smoke/ocr.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/ocrstudio*
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: 压缩并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for d in ocrstudio-*; do (cd "$d" && zip -r "../${d}.zip" . >/dev/null); done
+          ls -lh ./*.zip
+          gh release create "${{ github.ref_name }}" ./*.zip \
+            --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
