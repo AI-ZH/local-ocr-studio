@@ -86,9 +86,17 @@ def content_bbox(
     )
 
 
-def trim_margins(image: Image.Image, **kwargs) -> Image.Image:
-    """大面积白边的裁剪版图片；不需要裁时返回原图对象。"""
+def trim_margins_with_box(image: Image.Image, **kwargs) -> tuple[Image.Image, Optional[tuple[int, int, int, int]]]:
+    """返回 (裁剪后的识别图, 裁剪框 (x0, y0, x1, y1))；不裁时裁剪框为 None。
+
+    裁剪框是原图坐标系里的位置，调用方可以用它把识别框坐标平移回原图。
+    """
     box = content_bbox(image, **kwargs)
     if box is None:
-        return image
-    return image.crop(box)
+        return image, None
+    return image.crop(box), box
+
+
+def trim_margins(image: Image.Image, **kwargs) -> Image.Image:
+    """大面积白边的裁剪版图片；不需要裁时返回原图对象。"""
+    return trim_margins_with_box(image, **kwargs)[0]

@@ -99,20 +99,31 @@ def test_pipeline_trims_small_content_on_large_page(tmp_path):
     src = tmp_path / "tiny_on_a4.png"
     page.save(src)
 
-    def run(trim: bool):
-        s = Settings(mode="auto", trim_margins=trim, deskew=False, export_pdf=False,
-                     export_svg=False, export_html=False, export_md=False,
+    def run(trim: bool, keep_original: bool = True):
+        s = Settings(mode="auto", trim_margins=trim, keep_original=keep_original, deskew=False,
+                     export_pdf=False, export_svg=False, export_html=False, export_md=False,
                      export_json=False, export_xlsx=False)
         doc, _ = process_file(src, s, None)
         return doc.pages[0]
 
-    trimmed = run(True)
+    trimmed = run(True)                    # 识别用裁剪图，导出保留原页面（默认）
+    cropped = run(True, keep_original=False)   # 关闭开关：导出裁剪后的图
     raw = run(False)
 
-    assert trimmed.width < 1819 * 0.5 and trimmed.height < 2573 * 0.5   # 页面被裁小
     text = trimmed.text.replace(" ", "")
     assert "15278012856" in text and "zihao71@qq.com" in text
+    # 默认保留原页面：导出的页面尺寸不变，但框坐标被平移回原图位置（文字仍落在原图文字处）
+    assert (trimmed.width, trimmed.height) == (1819, 2573)
+    assert trimmed.boxes
+    xs = [b.x0 for b in trimmed.boxes]
+    ys = [b.y0 for b in trimmed.boxes]
+    assert 650 <= min(xs) and max(xs) <= 1200
+    assert 900 <= min(ys) and max(ys) <= 1200
     assert max(b.x1 for b in trimmed.boxes) <= trimmed.width + 1
+
+    # 关闭「保留原页面」时：导出的就是裁剪后的小图
+    assert cropped.width < 1819 * 0.5 and cropped.height < 2573 * 0.5
+    assert max(b.x1 for b in cropped.boxes) <= cropped.width + 1
 
     # 对照：不裁的整页 1819×2573，小字被检测模型缩小后丢字（第二行邮箱整行认不出）
     assert raw.width == 1819

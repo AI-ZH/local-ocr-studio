@@ -123,6 +123,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="关闭白边自动裁剪（默认内容只占页面一小块时会裁到内容区域再识别）",
     )
+    parser.add_argument(
+        "--crop-output",
+        action="store_true",
+        help="导出的图片/双层 PDF 也使用裁剪后的页面（默认保留原页面，白边裁剪只用于识别）",
+    )
     parser.add_argument("--version", action="version", version=f"Local OCR Studio {VERSION}")
     return parser
 
@@ -172,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         guess_merges=not args.no_guess_merges,
         deskew=not args.no_deskew,
         trim_margins=not args.no_trim,
+        keep_original=not args.crop_output,
     )
 
     out_root.mkdir(parents=True, exist_ok=True)
@@ -282,6 +288,7 @@ def run_watch(argv: list[str]) -> int:
     )
     parser.add_argument("--no-deskew", action="store_true", help="关闭自动纠偏")
     parser.add_argument("--no-trim", action="store_true", help="关闭白边自动裁剪")
+    parser.add_argument("--crop-output", action="store_true", help="导出的图片/PDF 使用裁剪后的页面（默认保留原页面）")
     args = parser.parse_args(argv)
 
     if not args.clipboard and not args.dir:
@@ -307,6 +314,7 @@ def run_watch(argv: list[str]) -> int:
         guess_merges=not args.no_guess_merges,
         deskew=not args.no_deskew,
         trim_margins=not args.no_trim,
+        keep_original=not args.crop_output,
     )
 
     out_root = Path(args.output).expanduser().resolve()

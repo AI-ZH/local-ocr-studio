@@ -112,6 +112,7 @@ async function start() {
   fd.append('guess_merges', $('#guess-merges')?.checked ? '1' : '0');
   fd.append('deskew', $('#deskew')?.checked ? '1' : '0');
   fd.append('trim', $('#trim')?.checked ? '1' : '0');
+  fd.append('keep_original', $('#keep-original')?.checked ? '1' : '0');
   fd.append('workers', $('#workers').value);
 
   state.files.forEach((f) => { f.state = 'pending'; });
@@ -364,6 +365,7 @@ async function toggleWatch() {
     model: $('#model').value,
     upscale: $('#upscale').value,
     lang: $('#lang').value,
+    keep_original: $('#keep-original') ? $('#keep-original').checked : true,
   };
   if (body.source === 'dir' && !body.path) { toast('请先填写要监听的文件夹路径'); return; }
   const resp = await fetch('/api/watch', {

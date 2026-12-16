@@ -91,6 +91,44 @@ def rotate_image(image: Image.Image, angle: float) -> Image.Image:
     )
 
 
+def _rotate_affine(in_size: tuple[int, int], out_size: tuple[int, int], angle: float):
+    """复刻 PIL `Image.rotate(angle, expand=True)` 的「输出坐标 → 输入坐标」仿射矩阵。
+
+    PIL 内部做的就是这件事（见 Pillow 源码 Image.rotate），这里把同一个矩阵算出来，
+    用于把旋转后图上的文本框坐标精确映射回旋转前；否则没法在不裁剪的原图上标注文字。
+    返回 (a, b, c, d, e, f)：x_in = a*x_out + b*y_out + c，y_in = d*x_out + e*y_out + f。
+    """
+    w, h = float(in_size[0]), float(in_size[1])
+    rad = -math.radians(angle % 360.0)
+    a, b = round(math.cos(rad), 15), round(math.sin(rad), 15)
+    d, e = round(-math.sin(rad), 15), round(math.cos(rad), 15)
+    cx, cy = w / 2.0, h / 2.0
+    c = a * (-cx) + b * (-cy) + cx
+    f = d * (-cx) + e * (-cy) + cy
+    if out_size and (out_size[0] != in_size[0] or out_size[1] != in_size[1]):
+        dx = -(out_size[0] - w) / 2.0
+        dy = -(out_size[1] - h) / 2.0
+        c = a * dx + b * dy + c
+        f = d * dx + e * dy + f
+    return a, b, c, d, e, f
+
+
+def rotate_point_inverse(point, in_size, out_size, angle):
+    """把旋转后图上的点映射回旋转前的图（rotate_point_forward 的逆）。"""
+    a, b, c, d, e, f = _rotate_affine(in_size, out_size, angle)
+    x, y = float(point[0]), float(point[1])
+    return a * x + b * y + c, d * x + e * y + f
+
+
+def rotate_point_forward(point, in_size, out_size, angle):
+    """把旋转前图上的点映射到旋转后的图（与 rotate_image 的几何一致）。"""
+    a, b, c, d, e, f = _rotate_affine(in_size, out_size, angle)
+    x, y = float(point[0]), float(point[1])
+    dx, dy = x - c, y - f
+    # [a b; d e] 是正交旋转矩阵，逆等于转置
+    return a * dx + d * dy, b * dx + e * dy
+
+
 def deskew(
     image: Image.Image,
     boxes: list,
@@ -98,27 +136,36 @@ def deskew(
     *,
     min_tilt: float = MIN_TILT,
     max_rounds: int = MAX_ROUNDS,
-) -> tuple[Image.Image, list, float]:
+    return_transforms: bool = False,
+):
     """检测倾斜并纠偏。
 
     参数
     ----
     image / boxes : 第一遍识别的图片与文本框
     recognize     : 识别函数（输入图片，返回文本框列表），纠偏后会用旋转图再调一遍
+    return_transforms : 为 True 时额外返回每轮旋转记录 [{"in_size", "out_size", "angle"}]，
+                        供调用方把框坐标映射回未旋转/未裁剪的原图
 
-    返回 (图片, 文本框, 实际纠正角度)。未纠偏时原样返回，纠正角度为 0.0。
+    返回 (图片, 文本框, 实际纠正角度[, 旋转记录])。未纠偏时原样返回，纠正角度为 0.0。
     """
     total = 0.0
+    rotations: list[dict] = []
     for _ in range(max_rounds):
         if len(boxes) < MIN_BOXES:
             break
         tilt = box_tilt(boxes)
         if abs(tilt) < min_tilt:
             break
-        rotated = rotate_image(image, -tilt)
+        angle = -tilt
+        in_size = image.size
+        rotated = rotate_image(image, angle)
         new_boxes = recognize(rotated)
         if len(new_boxes) < max(1, int(len(boxes) * MIN_KEEP_RATIO)):
             break  # 转完反而丢了一堆框：估计错了，保留原结果
+        rotations.append({"in_size": in_size, "out_size": rotated.size, "angle": angle})
         image, boxes = rotated, new_boxes
-        total += -tilt
+        total += angle
+    if return_transforms:
+        return image, boxes, total, rotations
     return image, boxes, total

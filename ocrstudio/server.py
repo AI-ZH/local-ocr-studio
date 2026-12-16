@@ -305,6 +305,7 @@ def create_app() -> FastAPI:
         guess_merges: str = Form("1"),
         deskew: str = Form("1"),
         trim: str = Form("1"),
+        keep_original: str = Form("1"),
         workers: str = Form("0"),
     ) -> JSONResponse:
         if not files:
@@ -331,6 +332,7 @@ def create_app() -> FastAPI:
                 guess_merges=str(guess_merges).lower() not in {"0", "false", ""},
                 deskew=str(deskew).lower() not in {"0", "false", ""},
                 trim_margins=str(trim).lower() not in {"0", "false", ""},
+                keep_original=str(keep_original).lower() not in {"0", "false", ""},
                 workers=_to_int(workers),
             )
         except (ValueError, TypeError) as exc:
@@ -372,6 +374,7 @@ def create_app() -> FastAPI:
                     lang=payload.get("lang", "ch"),
                     deskew=bool(payload.get("deskew", True)),
                     trim_margins=bool(payload.get("trim", True)),
+                    keep_original=bool(payload.get("keep_original", True)),
                 )
             except (ValueError, TypeError) as exc:
                 raise HTTPException(400, str(exc)) from exc

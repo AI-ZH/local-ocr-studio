@@ -11,14 +11,14 @@ from typing import Callable
 from PIL import Image, ImageOps
 
 from .config import Settings
-from .deskew import deskew
-from .engine import OCREngine, prepare_image
+from .deskew import deskew, rotate_image, rotate_point_forward, rotate_point_inverse
+from .engine import OCREngine, TextBox, prepare_image
 from .export import DocResult, PageResult, save_all
 from .layout import page_text
-from .table import detect_tables
+from .table import Table, detect_tables
 from .pdf_io import PageImage, render_pdf
 from .scheduler import Scheduler, get_scheduler
-from .trim import trim_margins
+from .trim import trim_margins_with_box
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif", ".jfif"}
 PDF_SUFFIXES = {".pdf"}
@@ -115,6 +115,62 @@ def _ocr_pdf(
         raise
 
 
+def _restore_original_layout(
+    original: Image.Image,
+    boxes: list[TextBox],
+    tables: list[Table],
+    rotations: list[dict],
+    offset: tuple[int, int],
+) -> tuple[Image.Image, list[TextBox], list[Table]]:
+    """把「裁剪/纠偏后的识别图」上的坐标映射回原页面，并按同样角度旋转出导出图。
+
+    识别时为了效果好会先裁白边（offset）、再摆正（rotations），导出的图片/双层 PDF
+    却希望和原页面同尺寸（`Settings.keep_original=True`）。做法：
+    1. 导出图 = 原图按同一串角度旋转（不裁剪，尺寸仍是原页面大小）；
+    2. 每个框 / 表格的坐标：逆旋转回裁剪后的坐标 → 加上裁剪偏移回到原图坐标 →
+       再套用导出图的旋转链。这样文字层和图片里的文字重合，字号/页面尺寸也不变。
+    """
+    export_image = original
+    forward_steps: list[tuple[tuple[int, int], tuple[int, int], float]] = []
+    for rot in rotations:
+        in_size = export_image.size
+        export_image = rotate_image(export_image, rot["angle"])
+        forward_steps.append((in_size, export_image.size, rot["angle"]))
+
+    def to_original(point) -> tuple[float, float]:
+        q = (float(point[0]), float(point[1]))
+        for rot in reversed(rotations):
+            q = rotate_point_inverse(q, rot["in_size"], rot["out_size"], rot["angle"])
+        q = (q[0] + offset[0], q[1] + offset[1])
+        for in_size, out_size, angle in forward_steps:
+            q = rotate_point_forward(q, in_size, out_size, angle)
+        return q
+
+    new_boxes = [
+        TextBox(quad=[to_original(p) for p in b.quad], text=b.text, score=b.score)
+        for b in boxes
+    ]
+    new_tables: list[Table] = []
+    for table in tables:
+        corners = [to_original((x, y)) for x in (table.x0, table.x1) for y in (table.y0, table.y1)]
+        xs = [p[0] for p in corners]
+        ys = [p[1] for p in corners]
+        cols: list[tuple[float, float]] = []
+        for c0, c1 in table.cols or []:
+            pts = [to_original((x, y)) for x in (c0, c1) for y in (table.y0, table.y1)]
+            cxs = [p[0] for p in pts]
+            cols.append((min(cxs), max(cxs)))
+        new_tables.append(
+            Table(
+                rows=table.rows,
+                x0=min(xs), y0=min(ys), x1=max(xs), y1=max(ys),
+                cols=cols,
+                merges=list(getattr(table, "merges", []) or []),
+            )
+        )
+    return export_image, new_boxes, new_tables
+
+
 def _ocr_page(
     engine: OCREngine,
     index: int,
@@ -126,15 +182,20 @@ def _ocr_page(
     settings = settings or engine.settings
     # 放大放在这里做（而不是引擎内部），识别框坐标才和页面图像同一尺度，导出才不会错位
     prepared = prepare_image(image, settings.upscale)
+    original = prepared  # 只做过 EXIF 摆正/放大的原页面，保留原版面导出时用
+    crop_box = None
     if settings.trim_margins:
         # 内容只占大页面一小块时（如截图被放进 A4 PDF），先裁到内容包围盒再识别
-        prepared = trim_margins(prepared)
+        prepared, crop_box = trim_margins_with_box(prepared)
     t0 = time.time()
     boxes = engine.recognize(prepared)
     skew = 0.0
+    rotations: list[dict] = []
     if settings.deskew:
         # 拍歪的纸先摆正再识别：多了第二遍识别，只在检测到倾斜（≥0.8°）时发生
-        prepared, boxes, skew = deskew(prepared, boxes, engine.recognize)
+        prepared, boxes, skew, rotations = deskew(
+            prepared, boxes, engine.recognize, return_transforms=True
+        )
     try:
         tables = detect_tables(
             boxes, prepared.width, prepared.height, image=prepared,
@@ -142,10 +203,21 @@ def _ocr_page(
         )
     except Exception:  # 表格重建失败不应拖垮整页识别
         tables = []
-    text = page_text(boxes, prepared.width, tables)
+
+    keep_original = bool(getattr(settings, "keep_original", True))
+    if keep_original and (rotations or crop_box is not None):
+        offset = (crop_box[0], crop_box[1]) if crop_box is not None else (0, 0)
+        export_image, boxes, tables = _restore_original_layout(
+            original, boxes, tables, rotations, offset
+        )
+        text = page_text(boxes, export_image.width, tables)
+    else:
+        export_image = prepared
+        text = page_text(boxes, prepared.width, tables)
+
     return PageResult(
         index=index,
-        image=prepared,
+        image=export_image,
         boxes=boxes,
         dpi=dpi,
         text=text,
