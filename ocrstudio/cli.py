@@ -85,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="关闭自动纠偏（默认会检测页面倾斜并旋转摆正后重识别）",
     )
+    parser.add_argument(
+        "--no-trim",
+        action="store_true",
+        help="关闭白边自动裁剪（默认内容只占页面一小块时会裁到内容区域再识别）",
+    )
     parser.add_argument("--version", action="version", version=f"Local OCR Studio {VERSION}")
     return parser
 
@@ -131,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         stitch_tables=not args.no_stitch,
         guess_merges=not args.no_guess_merges,
         deskew=not args.no_deskew,
+        trim_margins=not args.no_trim,
     )
 
     out_root = Path(args.output).expanduser().resolve()
@@ -237,6 +243,7 @@ def run_watch(argv: list[str]) -> int:
         "--no-guess-merges", action="store_true", help="无框线表格不推断合并单元格"
     )
     parser.add_argument("--no-deskew", action="store_true", help="关闭自动纠偏")
+    parser.add_argument("--no-trim", action="store_true", help="关闭白边自动裁剪")
     args = parser.parse_args(argv)
 
     if not args.clipboard and not args.dir:
@@ -260,6 +267,7 @@ def run_watch(argv: list[str]) -> int:
         stitch_tables=not args.no_stitch,
         guess_merges=not args.no_guess_merges,
         deskew=not args.no_deskew,
+        trim_margins=not args.no_trim,
     )
 
     out_root = Path(args.output).expanduser().resolve()

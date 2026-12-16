@@ -105,6 +105,7 @@ async function start() {
   fd.append('formats', formats());
   fd.append('guess_merges', $('#guess-merges')?.checked ? '1' : '0');
   fd.append('deskew', $('#deskew')?.checked ? '1' : '0');
+  fd.append('trim', $('#trim')?.checked ? '1' : '0');
   fd.append('workers', $('#workers').value);
 
   state.files.forEach((f) => { f.state = 'pending'; });
@@ -382,10 +383,17 @@ function bind() {
   ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => {
     e.preventDefault(); dz.classList.remove('hot');
   }));
-  dz.addEventListener('drop', (e) => addFiles(e.dataTransfer.files));
+  dz.addEventListener('drop', (e) => {
+    // 阻止冒泡：否则同一次 drop 还会触发下面 document 上的监听，一个文件被加两遍
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+  });
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => {
+    const handled = e.defaultPrevented;   // dropzone 已处理过（drop 事件冒泡上来时，防止重复添加）
     e.preventDefault();
+    if (handled) return;
     if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
   });
 

@@ -61,3 +61,22 @@ def test_two_column_reading_order():
     text = "".join(paragraphs)
     assert text.index("左0") < text.index("右0"), "应先读左栏"
     assert text.index("左0") < text.index("右侧额外9"), "左栏内容应整体早于右栏"
+
+def test_consecutive_label_lines_are_separate_items():
+    """两行都是「标签：值」时各自成段（表单/联系方式清单），不能粘成一行。"""
+    boxes = [
+        box(0, 0, 260, 30, "手机号：15278012856"),
+        box(0, 36, 240, 66, "邮箱：zihao71@qq.com"),
+    ]
+    paragraphs = build_paragraphs(boxes, page_w=400)
+    assert paragraphs == ["手机号：15278012856", "邮箱：zihao71@qq.com"]
+
+
+def test_prose_with_a_colon_still_wraps_normally():
+    """正文里偶尔带冒号、换行后不是「标签：值」的，仍按折行合并成一段。"""
+    boxes = [
+        box(0, 0, 400, 30, "注意事项：请在规定时间内完成全部操作，"),
+        box(0, 36, 300, 66, "逾期将不再受理。"),
+    ]
+    paragraphs = build_paragraphs(boxes, page_w=500)
+    assert len(paragraphs) == 1

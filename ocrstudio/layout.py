@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from statistics import median
 
@@ -158,6 +159,14 @@ def _join_lines(prev: str, cur: str) -> str:
     return prev + cur
 
 
+# 「标签：值」型的行：冒号前只有很短的标签（姓名：、电话：、邮箱：、第一条：……）
+_FIELD_RE = re.compile(r"^[^：:]{1,10}[：:]")
+
+
+def _is_field_line(line: Line) -> bool:
+    return bool(_FIELD_RE.match(line.text.strip()))
+
+
 def _is_table_row(line: Line, unit: float) -> bool:
     """一行里有 2 个以上明显的大间隙 → 当作表格行，独立成段，避免串行。"""
     boxes = sorted(line.boxes, key=lambda b: b.x0)
@@ -206,6 +215,8 @@ def build_blocks(boxes: list[TextBox], page_w: float) -> list[tuple[float, str]]
                 or table_like
                 or _is_table_row(prev, unit)
                 or (sentence_end and gap > 0.35 * unit)
+                # 连续两行都是「标签：值」（手机号：xxx / 邮箱：xxx），是清单项不是一段话被折行
+                or (_is_field_line(prev) and _is_field_line(line))
             )
             if new_block:
                 paragraphs.append((current[0].y0, _lines_to_paragraph(current)))

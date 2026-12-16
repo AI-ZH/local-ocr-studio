@@ -18,6 +18,7 @@ from .layout import page_text
 from .table import detect_tables
 from .pdf_io import PageImage, render_pdf
 from .scheduler import Scheduler, get_scheduler
+from .trim import trim_margins
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif", ".jfif"}
 PDF_SUFFIXES = {".pdf"}
@@ -125,6 +126,9 @@ def _ocr_page(
     settings = settings or engine.settings
     # 放大放在这里做（而不是引擎内部），识别框坐标才和页面图像同一尺度，导出才不会错位
     prepared = prepare_image(image, settings.upscale)
+    if settings.trim_margins:
+        # 内容只占大页面一小块时（如截图被放进 A4 PDF），先裁到内容包围盒再识别
+        prepared = trim_margins(prepared)
     t0 = time.time()
     boxes = engine.recognize(prepared)
     skew = 0.0

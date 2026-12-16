@@ -265,6 +265,7 @@ def create_app() -> FastAPI:
         stitch: str = Form("1"),
         guess_merges: str = Form("1"),
         deskew: str = Form("1"),
+        trim: str = Form("1"),
         workers: str = Form("0"),
     ) -> JSONResponse:
         if not files:
@@ -289,6 +290,7 @@ def create_app() -> FastAPI:
             stitch_tables=str(stitch).lower() not in {"0", "false", ""},
             guess_merges=str(guess_merges).lower() not in {"0", "false", ""},
             deskew=str(deskew).lower() not in {"0", "false", ""},
+            trim_margins=str(trim).lower() not in {"0", "false", ""},
             workers=_to_int(workers),
         )
 
@@ -324,6 +326,7 @@ def create_app() -> FastAPI:
                 model_size=payload.get("model", "small"),
                 lang=payload.get("lang", "ch"),
                 deskew=bool(payload.get("deskew", True)),
+                trim_margins=bool(payload.get("trim", True)),
             )
             if source_type == "dir":
                 path = Path(payload.get("path") or "").expanduser()
