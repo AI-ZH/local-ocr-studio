@@ -104,6 +104,7 @@ async function start() {
   fd.append('lang', $('#lang').value);
   fd.append('formats', formats());
   fd.append('guess_merges', $('#guess-merges')?.checked ? '1' : '0');
+  fd.append('deskew', $('#deskew')?.checked ? '1' : '0');
   fd.append('workers', $('#workers').value);
 
   state.files.forEach((f) => { f.state = 'pending'; });

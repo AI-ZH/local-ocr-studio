@@ -166,7 +166,8 @@ class OCREngine:
     def recognize(self, image: Image.Image) -> list[TextBox]:
         from .config import MODE_STRONG
 
-        img = prepare_image(image, self.settings.upscale)
+        # 放大已由流水线在 prepare_image 里做过（保证框坐标与页面图像同一尺度），这里不再重复放大
+        img = prepare_image(image)
         if self.settings.mode == MODE_STRONG:
             img = enhance_low_contrast(img)
 

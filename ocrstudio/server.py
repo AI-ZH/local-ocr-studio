@@ -264,6 +264,7 @@ def create_app() -> FastAPI:
         formats: str = Form("pdf,svg,html,txt,md,json,xlsx"),
         stitch: str = Form("1"),
         guess_merges: str = Form("1"),
+        deskew: str = Form("1"),
         workers: str = Form("0"),
     ) -> JSONResponse:
         if not files:
@@ -287,6 +288,7 @@ def create_app() -> FastAPI:
             export_xlsx="xlsx" in chosen,
             stitch_tables=str(stitch).lower() not in {"0", "false", ""},
             guess_merges=str(guess_merges).lower() not in {"0", "false", ""},
+            deskew=str(deskew).lower() not in {"0", "false", ""},
             workers=_to_int(workers),
         )
 
@@ -321,6 +323,7 @@ def create_app() -> FastAPI:
                 upscale=float(payload.get("upscale", 1.0)),
                 model_size=payload.get("model", "small"),
                 lang=payload.get("lang", "ch"),
+                deskew=bool(payload.get("deskew", True)),
             )
             if source_type == "dir":
                 path = Path(payload.get("path") or "").expanduser()

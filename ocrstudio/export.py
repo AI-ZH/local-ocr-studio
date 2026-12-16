@@ -24,6 +24,7 @@ class PageResult:
     text: str = ""
     elapse: float = 0.0
     tables: list = field(default_factory=list)   # list[table.Table]
+    skew: float = 0.0          # 自动纠偏实际旋转的角度（度，逆时针为正；0 = 未纠偏）
 
     @property
     def width(self) -> int:
@@ -113,6 +114,7 @@ def to_json(doc: DocResult) -> str:
                 "width": p.width,
                 "height": p.height,
                 "dpi": p.dpi,
+                "skew_deg": round(float(getattr(p, "skew", 0.0)), 2),
                 "text": p.text,
                 "lines": [b.to_dict() for b in p.boxes],
                 "tables": [t.to_dict() for t in (getattr(p, "tables", None) or [])],

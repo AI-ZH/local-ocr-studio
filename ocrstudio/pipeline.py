@@ -11,6 +11,7 @@ from typing import Callable
 from PIL import Image, ImageOps
 
 from .config import Settings
+from .deskew import deskew
 from .engine import OCREngine, prepare_image
 from .export import DocResult, PageResult, save_all
 from .layout import page_text
@@ -53,7 +54,7 @@ def process_file(
     elif is_image(path):
         with Image.open(path) as raw:
             image = ImageOps.exif_transpose(raw).convert("RGB")
-        page = sched.submit(_ocr_page, 0, image, 200).result()
+        page = sched.submit(_ocr_page, 0, image, 200, settings).result()
         pages = [page]
         if progress:
             progress(1, 1, "识别完成")
@@ -100,7 +101,7 @@ def _ocr_pdf(
             while len(inflight) >= sched.workers:
                 inflight.popleft().result()
             fut = sched.submit(
-                _ocr_page, page_image.index, page_image.image, page_image.dpi
+                _ocr_page, page_image.index, page_image.image, page_image.dpi, settings
             )
             fut.add_done_callback(_on_done)
             inflight.append(fut)
@@ -113,14 +114,27 @@ def _ocr_pdf(
         raise
 
 
-def _ocr_page(engine: OCREngine, index: int, image: Image.Image, dpi: int) -> PageResult:
-    prepared = prepare_image(image)
+def _ocr_page(
+    engine: OCREngine,
+    index: int,
+    image: Image.Image,
+    dpi: int,
+    settings: Settings | None = None,
+) -> PageResult:
+    # 引擎可能来自共享池（复用同一组 ONNX 会话），所以按本次任务的 settings 走，不读 engine.settings
+    settings = settings or engine.settings
+    # 放大放在这里做（而不是引擎内部），识别框坐标才和页面图像同一尺度，导出才不会错位
+    prepared = prepare_image(image, settings.upscale)
     t0 = time.time()
     boxes = engine.recognize(prepared)
+    skew = 0.0
+    if settings.deskew:
+        # 拍歪的纸先摆正再识别：多了第二遍识别，只在检测到倾斜（≥0.8°）时发生
+        prepared, boxes, skew = deskew(prepared, boxes, engine.recognize)
     try:
         tables = detect_tables(
             boxes, prepared.width, prepared.height, image=prepared,
-            guess_merges=engine.settings.guess_merges,
+            guess_merges=settings.guess_merges,
         )
     except Exception:  # 表格重建失败不应拖垮整页识别
         tables = []
@@ -133,6 +147,7 @@ def _ocr_page(engine: OCREngine, index: int, image: Image.Image, dpi: int) -> Pa
         text=text,
         elapse=time.time() - t0,
         tables=tables,
+        skew=skew,
     )
 
 

@@ -80,6 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="无框线表格不推断合并单元格（默认会按「文字落在跨格中线上」还原）",
     )
+    parser.add_argument(
+        "--no-deskew",
+        action="store_true",
+        help="关闭自动纠偏（默认会检测页面倾斜并旋转摆正后重识别）",
+    )
     parser.add_argument("--version", action="version", version=f"Local OCR Studio {VERSION}")
     return parser
 
@@ -125,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         export_xlsx="xlsx" in formats,
         stitch_tables=not args.no_stitch,
         guess_merges=not args.no_guess_merges,
+        deskew=not args.no_deskew,
     )
 
     out_root = Path(args.output).expanduser().resolve()
@@ -230,6 +236,7 @@ def run_watch(argv: list[str]) -> int:
     parser.add_argument(
         "--no-guess-merges", action="store_true", help="无框线表格不推断合并单元格"
     )
+    parser.add_argument("--no-deskew", action="store_true", help="关闭自动纠偏")
     args = parser.parse_args(argv)
 
     if not args.clipboard and not args.dir:
@@ -252,6 +259,7 @@ def run_watch(argv: list[str]) -> int:
         export_xlsx="xlsx" in formats,
         stitch_tables=not args.no_stitch,
         guess_merges=not args.no_guess_merges,
+        deskew=not args.no_deskew,
     )
 
     out_root = Path(args.output).expanduser().resolve()

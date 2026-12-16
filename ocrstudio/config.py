@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "Local OCR Studio"
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 
 # 可选的识别模式
 MODE_PRINT = "print"        # 印刷体：票据、合同、书籍扫描
@@ -87,8 +87,9 @@ class Settings:
     export_md: bool = True
     export_json: bool = True
     export_xlsx: bool = True       # 表格 → Excel（识别到表格时才生成）
-    stitch_tables: bool = True
-    guess_merges: bool = True       # 无框线表格：按"文字落在跨格中线上"猜合并单元格     # 跨页的同一张表合并成一张（多页 PDF）
+    stitch_tables: bool = True      # 跨页的同一张表合并成一张（多页 PDF）
+    guess_merges: bool = True       # 无框线表格：按"文字落在跨格中线上"猜合并单元格
+    deskew: bool = True            # 自动纠偏：检测到页面拍歪（倾角 ≥ 0.8°）时旋转摆正并重识别
 
     extra_params: dict = field(default_factory=dict)
 
@@ -135,6 +136,7 @@ class Settings:
             "upscale": self.upscale,
             "device": self.device,
             "workers": self.workers,
+            "deskew": self.deskew,
         }
 
 
