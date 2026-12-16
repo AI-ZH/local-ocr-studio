@@ -76,6 +76,16 @@
         </label>
       </div>
 
+      <label class="field">
+        <span>并发数（同时识别几页）</span>
+        <select id="workers">
+          <option value="0" selected>自动（按 CPU 核数与可用内存）</option>
+          <option value="1">1（最省内存）</option>
+          <option value="2">2</option>
+          <option value="4">4（最快）</option>
+        </select>
+      </label>
+
       <fieldset class="field">
         <legend>输出格式</legend>
         <label class="check"><input type="checkbox" data-format="pdf" checked> 双层 PDF（可搜索/复制）</label>

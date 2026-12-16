@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "Local OCR Studio"
-VERSION = "0.1.0"
+VERSION = "0.2.2"
 
 # 可选的识别模式
 MODE_PRINT = "print"        # 印刷体：票据、合同、书籍扫描
@@ -75,7 +75,8 @@ class Settings:
     use_cls: bool = True           # 方向分类（0°/180°）
     min_score: float = 0.30        # 低于该置信度的结果仍输出，但标记为“低置信”
     device: str = "cpu"            # cpu / cuda
-    threads: int = 0               # 0 = 交给 onnxruntime 自动决定
+    threads: int = 0               # 每个引擎的 intra_op 线程数；0 = 自动（cpu 核数 // 并发数）
+    workers: int = 0               # 并发 worker 数（同时识别几页）；0 = 自动
     model_dir: str | None = None   # 自定义模型目录（离线自备模型时使用）
 
     # 导出开关
@@ -98,6 +99,7 @@ class Settings:
             raise ValueError(f"未知模型规格：{self.model_size}")
         self.dpi = max(72, min(int(self.dpi), 600))
         self.upscale = max(0.5, min(float(self.upscale), 4.0))
+        self.workers = max(0, min(int(self.workers or 0), 8))
 
     # ------------------------------------------------------------------ #
     def rapidocr_params(self) -> dict:
@@ -132,6 +134,7 @@ class Settings:
             "dpi": self.dpi,
             "upscale": self.upscale,
             "device": self.device,
+            "workers": self.workers,
         }
 
 

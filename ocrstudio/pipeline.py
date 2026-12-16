@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
@@ -14,6 +16,7 @@ from .export import DocResult, PageResult, save_all
 from .layout import page_text
 from .table import detect_tables
 from .pdf_io import PageImage, render_pdf
+from .scheduler import Scheduler, get_scheduler
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif", ".jfif"}
 PDF_SUFFIXES = {".pdf"}
@@ -35,23 +38,22 @@ def process_file(
     out_dir: str | Path | None = None,
     progress: ProgressFn | None = None,
 ) -> tuple[DocResult, dict[str, str]]:
-    """识别单个文件并按设置导出，返回 (结果对象, 导出文件表)。"""
+    """识别单个文件并按设置导出，返回 (结果对象, 导出文件表)。
+
+    页面级并发：每页作为任务丢给调度器（见 scheduler.py），多页 PDF 的页与页并行，
+    多个文件同时调用 process_file 时也自动共享同一个引擎池。
+    """
     path = Path(path)
-    engine = OCREngine.get(settings)
+    sched = get_scheduler(settings)
     started = time.time()
 
     if is_pdf(path):
         total = _pdf_pages(path)
-        pages: list[PageResult] = []
-        for page_image in render_pdf(path, settings.dpi):
-            page = _ocr_page(engine, page_image.index, page_image.image, page_image.dpi)
-            pages.append(page)
-            if progress:
-                progress(page.index + 1, total, f"正在识别第 {page.index + 1}/{total} 页")
+        pages = _ocr_pdf(sched, path, settings, total, progress)
     elif is_image(path):
         with Image.open(path) as raw:
             image = ImageOps.exif_transpose(raw).convert("RGB")
-        page = _ocr_page(engine, 0, image, 200)
+        page = sched.submit(_ocr_page, 0, image, 200).result()
         pages = [page]
         if progress:
             progress(1, 1, "识别完成")
@@ -69,6 +71,46 @@ def process_file(
     if out_dir is not None:
         files = save_all(doc, out_dir, settings)
     return doc, files
+
+
+def _ocr_pdf(
+    sched: Scheduler,
+    path: Path,
+    settings: Settings,
+    total: int,
+    progress: ProgressFn | None,
+) -> list[PageResult]:
+    """渲染一页就派一页，最多 `workers` 页在飞（避免把整本 PDF 的图像都堆在内存里）。"""
+    futures = []
+    inflight: deque = deque()
+    lock = threading.Lock()
+    done = 0
+
+    def _on_done(_fut) -> None:
+        nonlocal done
+        with lock:
+            done += 1
+            n = done
+        if progress:
+            progress(n, total, f"正在识别第 {n}/{total} 页")
+
+    try:
+        for page_image in render_pdf(path, settings.dpi):
+            # 在飞（已派发但没跑完）的任务到达上限，先收一个再派下一个
+            while len(inflight) >= sched.workers:
+                inflight.popleft().result()
+            fut = sched.submit(
+                _ocr_page, page_image.index, page_image.image, page_image.dpi
+            )
+            fut.add_done_callback(_on_done)
+            inflight.append(fut)
+            futures.append(fut)
+        return [f.result() for f in futures]
+    except Exception:
+        # 某一页炸了：把还没开跑的页取消掉，别继续白算
+        for fut in futures:
+            fut.cancel()
+        raise
 
 
 def _ocr_page(engine: OCREngine, index: int, image: Image.Image, dpi: int) -> PageResult:

@@ -18,7 +18,7 @@ const state = {
   outputs: [],
 };
 
-const SETTING_IDS = ['mode', 'dpi', 'model', 'upscale', 'lang'];
+const SETTING_IDS = ['mode', 'dpi', 'model', 'upscale', 'lang', 'workers'];
 
 /* ------------------------------------------------------------------ 工具 */
 function toast(msg, ms = 1800) {
@@ -104,6 +104,7 @@ async function start() {
   fd.append('lang', $('#lang').value);
   fd.append('formats', formats());
   fd.append('guess_merges', $('#guess-merges')?.checked ? '1' : '0');
+  fd.append('workers', $('#workers').value);
 
   state.files.forEach((f) => { f.state = 'pending'; });
   renderFiles();
@@ -438,6 +439,12 @@ bind();
 renderFiles();
 fetch('/api/watch').then((r) => r.json()).then((s) => { renderWatch(s); if (s.running) pollWatch(); })
   .catch(() => {});
+
+// 把"自动"档换成带本机探测结果的说明（4 核 / 8GB 这类信息只在本机算，不出网）
+fetch('/api/health').then((r) => r.json()).then((h) => {
+  const opt = $('#workers')?.querySelector('option[value="0"]');
+  if (opt && h.auto_workers) opt.textContent = `自动（${h.cpu_count} 核 → ${h.auto_workers} 并发）`;
+}).catch(() => {});
 
 // 暴露少量内部状态，便于脚本化调试/自动化测试（不影响正常使用）
 window.OCRS = { state, openFile, renderFiles, openPage };

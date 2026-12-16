@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -23,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import MODE_LABELS, MODEL_SIZES, Settings, VERSION, web_dir, work_root
 from .export import DocResult
 from .pipeline import preview_jpeg, process_file
+from .scheduler import auto_workers, cpu_count, get_scheduler, shutdown_all
 from .watch import ClipboardWatcher, FolderWatcher
 
 
@@ -69,6 +71,14 @@ WATCH: dict = {
 WATCH_LOCK = threading.Lock()
 
 
+def _to_int(value, default: int = 0) -> int:
+    """表单字段都是字符串，坏值不能把整次上传打回 422。"""
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 def _cleanup_old_jobs(max_age_hours: float = 24.0) -> None:
     now = time.time()
     with JOBS_LOCK:
@@ -101,9 +111,16 @@ def _snapshot(job: Job) -> dict:
 
 
 def _run_job(job: Job) -> None:
+    """跑完一个任务里的所有文件。
+
+    文件之间并行（每个文件一个线程），每页的 OCR 再交给共享引擎池（scheduler.py）——
+    所以"3 个 PDF 共 12 页"能同时压满 CPU，而不是一个文件接一个文件地排队。
+    """
     with job.lock:
         job.state = "running"
-    for idx, jf in enumerate(job.files):
+
+    def _one(item: tuple[int, JobFile]) -> None:
+        idx, jf = item
         with job.lock:
             jf.state = "running"
             jf.message = "正在加载模型/解析文件"
@@ -128,6 +145,16 @@ def _run_job(job: Job) -> None:
             with job.lock:
                 jf.state = "error"
                 jf.message = f"{type(exc).__name__}: {exc}"
+
+    items = list(enumerate(job.files))
+    workers = min(len(items), get_scheduler(job.settings).workers) if items else 1
+    if workers <= 1:
+        for item in items:
+            _one(item)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ocr-file") as pool:
+            list(pool.map(_one, items))
+
     with job.lock:
         failed = any(f.state == "error" for f in job.files)
         job.state = "error" if failed and all(f.state == "error" for f in job.files) else "done"
@@ -221,6 +248,8 @@ def create_app() -> FastAPI:
             "offline": True,
             "modes": MODE_LABELS,
             "model_sizes": list(MODEL_SIZES),
+            "cpu_count": cpu_count(),
+            "auto_workers": auto_workers(),
         }
 
     @app.post("/api/jobs")
@@ -235,6 +264,7 @@ def create_app() -> FastAPI:
         formats: str = Form("pdf,svg,html,txt,md,json,xlsx"),
         stitch: str = Form("1"),
         guess_merges: str = Form("1"),
+        workers: str = Form("0"),
     ) -> JSONResponse:
         if not files:
             raise HTTPException(400, "没有收到文件")
@@ -257,6 +287,7 @@ def create_app() -> FastAPI:
             export_xlsx="xlsx" in chosen,
             stitch_tables=str(stitch).lower() not in {"0", "false", ""},
             guess_merges=str(guess_merges).lower() not in {"0", "false", ""},
+            workers=_to_int(workers),
         )
 
         job_id = uuid.uuid4().hex[:12]
@@ -310,6 +341,10 @@ def create_app() -> FastAPI:
             WATCH["thread"] = thread
             thread.start()
         return {"ok": True}
+
+    @app.on_event("shutdown")
+    def _on_shutdown() -> None:  # pragma: no cover - 进程退出时才触发
+        shutdown_all()
 
     @app.delete("/api/watch")
     def stop_watch() -> dict:

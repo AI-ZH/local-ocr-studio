@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import MODE_LABELS, MODEL_SIZES, Settings, VERSION
 from .pipeline import IMAGE_SUFFIXES, PDF_SUFFIXES, process_file
+from .scheduler import auto_workers, shutdown_all
 
 SUPPORTED = IMAGE_SUFFIXES | PDF_SUFFIXES
 
@@ -61,6 +62,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lang", default="ch", help="语言：ch / en / japan 等")
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda"], help="推理设备")
     parser.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help="并发数：同时识别几页（默认 0 = 自动，按 CPU 核数与可用内存决定，最多 4）",
+    )
+    parser.add_argument(
         "-f",
         "--format",
         default="pdf,svg,html,txt,md,json,xlsx",
@@ -108,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         model_size=args.model,
         lang=args.lang,
         device=args.device,
+        workers=args.workers,
         export_pdf="pdf" in formats,
         export_svg="svg" in formats,
         export_html="html" in formats,
@@ -123,28 +131,58 @@ def main(argv: list[str] | None = None) -> int:
     out_root.mkdir(parents=True, exist_ok=True)
 
     total_boxes = 0
-    for i, path in enumerate(files, 1):
-        sub = out_root / path.stem if len(files) > 1 else out_root
-        print(f"[{i}/{len(files)}] {path.name} …", flush=True)
+    workers = settings.workers or auto_workers()
+    if len(files) > 1 and workers > 1:
+        # 多文件并行：每个文件一个线程，页任务再丢给共享引擎池（见 scheduler.py）
+        from concurrent.futures import ThreadPoolExecutor, as_completed
 
-        def _progress(done: int, total: int, msg: str) -> None:
-            if total > 1:
-                print(f"    {msg}", flush=True)
+        def _run(path: Path):
+            sub = out_root / path.stem
+            return process_file(path, settings, sub, progress=None)
 
-        try:
-            doc, outputs = process_file(path, settings, sub, progress=_progress)
-        except Exception as exc:  # noqa: BLE001
-            print(f"    失败：{exc}", file=sys.stderr)
-            continue
+        done = 0
+        with ThreadPoolExecutor(max_workers=min(workers, len(files))) as pool:
+            futures = {pool.submit(_run, path): path for path in files}
+            for fut in as_completed(futures):
+                path = futures[fut]
+                done += 1
+                try:
+                    doc, outputs = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[{done}/{len(files)}] {path.name} 失败：{exc}", file=sys.stderr, flush=True)
+                    continue
+                total_boxes += doc.box_count
+                info = doc.summary()
+                print(
+                    f"[{done}/{len(files)}] {path.name} 完成：{info['pages']} 页 / "
+                    f"{info['boxes']} 行 / {info['chars']} 字 / {info['elapse']}s",
+                    flush=True,
+                )
+                for fmt, file_path in outputs.items():
+                    print(f"      {fmt:>5}: {file_path}", flush=True)
+    else:
+        for i, path in enumerate(files, 1):
+            sub = out_root / path.stem if len(files) > 1 else out_root
+            print(f"[{i}/{len(files)}] {path.name} …", flush=True)
 
-        total_boxes += doc.box_count
-        info = doc.summary()
-        print(
-            f"    完成：{info['pages']} 页 / {info['boxes']} 行 / {info['chars']} 字 / {info['elapse']}s",
-            flush=True,
-        )
-        for fmt, file_path in outputs.items():
-            print(f"      {fmt:>5}: {file_path}", flush=True)
+            def _progress(done: int, total: int, msg: str) -> None:
+                if total > 1:
+                    print(f"    {msg}", flush=True)
+
+            try:
+                doc, outputs = process_file(path, settings, sub, progress=_progress)
+            except Exception as exc:  # noqa: BLE001
+                print(f"    失败：{exc}", file=sys.stderr)
+                continue
+
+            total_boxes += doc.box_count
+            info = doc.summary()
+            print(
+                f"    完成：{info['pages']} 页 / {info['boxes']} 行 / {info['chars']} 字 / {info['elapse']}s",
+                flush=True,
+            )
+            for fmt, file_path in outputs.items():
+                print(f"      {fmt:>5}: {file_path}", flush=True)
 
     if args.zip:
         zip_path = out_root.with_suffix(".zip")
@@ -155,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"已打包：{zip_path}")
 
     print(f"\n共 {len(files)} 个文件，{total_boxes} 行文本，输出目录：{out_root}")
+    shutdown_all()
     return 0
 
 
@@ -186,6 +225,7 @@ def run_watch(argv: list[str]) -> int:
     parser.add_argument("--copy", action="store_true", help="识别后把文字写回剪贴板，方便直接粘贴")
     parser.add_argument("--interval", type=float, default=1.0, help="轮询间隔秒数（默认 1）")
     parser.add_argument("-f", "--format", default="txt,json,svg,html,xlsx")
+    parser.add_argument("--workers", type=int, default=0, help="并发数（默认 0 = 自动）")
     parser.add_argument("--no-stitch", action="store_true", help="不合并跨页表格")
     parser.add_argument(
         "--no-guess-merges", action="store_true", help="无框线表格不推断合并单元格"
@@ -202,6 +242,7 @@ def run_watch(argv: list[str]) -> int:
         upscale=args.upscale,
         model_size=args.model,
         lang=args.lang,
+        workers=args.workers,
         export_pdf="pdf" in formats,
         export_svg="svg" in formats,
         export_html="html" in formats,
@@ -248,6 +289,8 @@ def run_watch(argv: list[str]) -> int:
         watch_loop(source, _process, WatchOptions(out_dir=out_root, copy_back=args.copy), interval=args.interval)
     except KeyboardInterrupt:
         print("\n已退出监听")
+    finally:
+        shutdown_all()
     return 0
 
 
