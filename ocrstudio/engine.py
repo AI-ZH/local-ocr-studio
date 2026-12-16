@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Iterable
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
@@ -86,7 +85,13 @@ def enhance_low_contrast(image: Image.Image) -> Image.Image:
 
 
 def _enum_params(raw: dict) -> dict:
-    """把字符串参数转成 RapidOCR 要求的枚举实例（不同版本枚举名可能变化，逐个容错）。"""
+    """把字符串参数转成 RapidOCR 要求的枚举实例。
+
+    注意：`LangDet` 只有 CH / EN / MULTI 三个值（PP-OCRv6 的检测模型本身是多语种的），
+    而 `LangRec` 才有 JAPAN / CHINESE_CHT 等。以前把 japan/korean 回退成 MULTI，
+    会让 RapidOCR 直接报 “Unsupported det.lang_type='multi'”——所以检测语言只有
+    CH/EN 两种取值：en 用 EN，其余一律用 CH（识别语言交给 Rec 的 lang_type）。
+    """
     try:
         from rapidocr import LangDet, LangRec, ModelType, OCRVersion
     except Exception:  # 老版本没有这些枚举，直接原样传入
@@ -97,29 +102,24 @@ def _enum_params(raw: dict) -> dict:
         if not (isinstance(value, str) and ("model_type" in key or "ocr_version" in key or "lang_type" in key)):
             out[key] = value
             continue
+        if key == "Det.lang_type":
+            # 检测模型只有 CH/EN 可用；多语种识别（日/韩/繁体）由 Rec 决定，Det 用 CH 即可
+            name = value.upper()
+            out[key] = LangDet.EN if name == "EN" else LangDet.CH
+            continue
+        if key == "Rec.lang_type":
+            name = value.upper()
+            out[key] = LangRec[name] if name in LangRec.__members__ else LangRec.CH
+            continue
         try:
             if key.endswith("model_type"):
                 out[key] = ModelType[value.upper()]
             elif key.endswith("ocr_version"):
                 out[key] = OCRVersion[value.upper().replace("-", "")]
-            elif key == "Det.lang_type":
-                out[key] = LangDet[value.upper()]
-            elif key == "Rec.lang_type":
-                out[key] = LangRec[value.upper()]
             else:
                 out[key] = value
         except KeyError:
-            # 语言/版本不支持时退回多语种，避免整条流水线失败
-            if key.endswith("lang_type") and "Rec" in key:
-                try:
-                    out[key] = LangRec.MULTI
-                except Exception:
-                    pass
-            elif key.endswith("lang_type"):
-                try:
-                    out[key] = LangDet.MULTI
-                except Exception:
-                    pass
+            out[key] = value
     return out
 
 
@@ -189,13 +189,3 @@ class OCREngine:
             out.append(TextBox(quad=points, text=text, score=float(score)))
         return out
 
-
-def iterate_batches(items: Iterable, size: int):
-    batch = []
-    for item in items:
-        batch.append(item)
-        if len(batch) >= size:
-            yield batch
-            batch = []
-    if batch:
-        yield batch

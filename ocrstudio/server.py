@@ -13,6 +13,7 @@ import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -195,14 +196,18 @@ def _watch_worker(source, settings: Settings, stop: threading.Event) -> None:
             continue
 
         try:
-            stamp = datetime.now().strftime("%H%M%S")
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             if isinstance(item, Path):
                 job = _new_job([(item.name, item)], settings)
             else:
                 tmp = work_root() / "_watch" / f"capture-{stamp}.png"
                 tmp.parent.mkdir(parents=True, exist_ok=True)
-                item.convert("RGB").save(tmp) if isinstance(item, Image.Image) else None
+                if isinstance(item, Image.Image):
+                    item.convert("RGB").save(tmp)
                 job = _new_job([(f"clipboard-{stamp}.png", tmp)], settings)
+                tmp.unlink(missing_ok=True)  # _new_job 已复制一份到任务目录，临时文件不再保留
+            if stop.is_set():
+                break
             _run_job(job)
             with WATCH_LOCK:
                 WATCH["latest_job"] = job.id
@@ -212,14 +217,47 @@ def _watch_worker(source, settings: Settings, stop: threading.Event) -> None:
             with WATCH_LOCK:
                 WATCH["error"] = f"{type(exc).__name__}: {exc}"
     with WATCH_LOCK:
-        WATCH["source"] = None
+        # 只有"当前仍在用的监听"才清状态，避免旧线程退出时把新开的监听状态抹掉
+        if WATCH.get("stop") is stop:
+            WATCH["source"] = None
+
+
+def _select_output(outputs: dict[str, str], fmt: str, page: int | None = None) -> str | None:
+    """从导出文件表里挑出要下载的那个文件。
+
+    多页文档的 SVG 是逐页拆开的（svg_p1 / svg_p2 …），`page` 为 1 基页码；
+    没指定页码时退回第一份。
+    """
+    fmt = fmt.lower().lstrip(".")
+    candidates = {k: v for k, v in outputs.items() if k.split("_")[0].lstrip(".") == fmt}
+    if not candidates:
+        return None
+    if page is not None and len(candidates) > 1:
+        key = f"svg_p{page}" if f"svg_p{page}" in candidates else next(iter(candidates))
+    else:
+        key = next(iter(candidates))
+    return candidates[key]
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    shutdown_all()
 
 
 # ---------------------------------------------------------------------- #
 # Web 应用
 # ---------------------------------------------------------------------- #
 def create_app() -> FastAPI:
-    app = FastAPI(title="Local OCR Studio", version=VERSION, docs_url="/api/docs")
+    app = FastAPI(title="Local OCR Studio", version=VERSION, docs_url="/api/docs", lifespan=_lifespan)
+
+    @app.middleware("http")
+    async def _no_cache_static(request, call_next):
+        response = await call_next(request)
+        # 静态文件必须每次向服务端确认（ETag/Last-Modified），否则换了新版本浏览器还在用旧 JS
+        if request.url.path.startswith("/static"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     static_dir = web_dir()
     if static_dir.exists():
@@ -230,7 +268,8 @@ def create_app() -> FastAPI:
         page = static_dir / "index.html"
         if not page.exists():
             raise HTTPException(500, "找不到前端文件 web/index.html")
-        return HTMLResponse(page.read_text(encoding="utf-8"))
+        html = page.read_text(encoding="utf-8").replace("__VERSION__", VERSION)
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/health")
     def health() -> dict:
@@ -273,26 +312,29 @@ def create_app() -> FastAPI:
         _cleanup_old_jobs()
 
         chosen = {x.strip().lower() for x in formats.split(",") if x.strip()}
-        settings = Settings(
-            mode=mode,
-            dpi=dpi,
-            upscale=upscale,
-            model_size=model,
-            lang=lang,
-            device=device,
-            export_pdf="pdf" in chosen,
-            export_svg="svg" in chosen,
-            export_html="html" in chosen,
-            export_txt="txt" in chosen,
-            export_md="md" in chosen,
-            export_json="json" in chosen,
-            export_xlsx="xlsx" in chosen,
-            stitch_tables=str(stitch).lower() not in {"0", "false", ""},
-            guess_merges=str(guess_merges).lower() not in {"0", "false", ""},
-            deskew=str(deskew).lower() not in {"0", "false", ""},
-            trim_margins=str(trim).lower() not in {"0", "false", ""},
-            workers=_to_int(workers),
-        )
+        try:
+            settings = Settings(
+                mode=mode,
+                dpi=dpi,
+                upscale=upscale,
+                model_size=model,
+                lang=lang,
+                device=device,
+                export_pdf="pdf" in chosen,
+                export_svg="svg" in chosen,
+                export_html="html" in chosen,
+                export_txt="txt" in chosen,
+                export_md="md" in chosen,
+                export_json="json" in chosen,
+                export_xlsx="xlsx" in chosen,
+                stitch_tables=str(stitch).lower() not in {"0", "false", ""},
+                guess_merges=str(guess_merges).lower() not in {"0", "false", ""},
+                deskew=str(deskew).lower() not in {"0", "false", ""},
+                trim_margins=str(trim).lower() not in {"0", "false", ""},
+                workers=_to_int(workers),
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
         job_id = uuid.uuid4().hex[:12]
         job_dir = work_root() / job_id
@@ -316,18 +358,23 @@ def create_app() -> FastAPI:
     @app.post("/api/watch")
     def start_watch(payload: dict) -> dict:
         with WATCH_LOCK:
-            if WATCH["thread"] and WATCH["thread"].is_alive():
+            thread_alive = bool(WATCH["thread"] and WATCH["thread"].is_alive())
+            stopping = bool(WATCH["thread"] and getattr(WATCH.get("stop"), "is_set", lambda: False)())
+            if thread_alive and not stopping:
                 return {"ok": False, "message": "监听已在运行"}
             source_type = (payload.get("source") or "clipboard").lower()
-            settings = Settings(
-                mode=payload.get("mode", "auto"),
-                dpi=int(payload.get("dpi", 220)),
-                upscale=float(payload.get("upscale", 1.0)),
-                model_size=payload.get("model", "small"),
-                lang=payload.get("lang", "ch"),
-                deskew=bool(payload.get("deskew", True)),
-                trim_margins=bool(payload.get("trim", True)),
-            )
+            try:
+                settings = Settings(
+                    mode=payload.get("mode", "auto"),
+                    dpi=_to_int(payload.get("dpi", 220), 220),
+                    upscale=float(payload.get("upscale", 1.0)),
+                    model_size=payload.get("model", "small"),
+                    lang=payload.get("lang", "ch"),
+                    deskew=bool(payload.get("deskew", True)),
+                    trim_margins=bool(payload.get("trim", True)),
+                )
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(400, str(exc)) from exc
             if source_type == "dir":
                 path = Path(payload.get("path") or "").expanduser()
                 if not path.is_dir():
@@ -347,10 +394,6 @@ def create_app() -> FastAPI:
             WATCH["thread"] = thread
             thread.start()
         return {"ok": True}
-
-    @app.on_event("shutdown")
-    def _on_shutdown() -> None:  # pragma: no cover - 进程退出时才触发
-        shutdown_all()
 
     @app.delete("/api/watch")
     def stop_watch() -> dict:
@@ -409,19 +452,14 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/api/jobs/{job_id}/files/{fi}/download/{fmt}")
-    def download(job_id: str, fi: int, fmt: str, page: int | None = None) -> FileResponse:
+    def download(job_id: str, fi: int, fmt: str, page: Optional[int] = None) -> FileResponse:
         jf = _job_file(job_id, fi)
         if not jf.outputs:
             raise HTTPException(409, "该文件还没有可下载的结果")
-        fmt = fmt.lower().lstrip(".")
-        candidates = {k: v for k, v in jf.outputs.items() if k.split("_")[0].lstrip(".") == fmt}
-        if not candidates:
+        chosen_path = _select_output(jf.outputs, fmt, page)
+        if chosen_path is None:
             raise HTTPException(404, f"没有 {fmt} 格式的结果")
-        if page is not None and len(candidates) > 1:
-            key = f"svg_p{page}" if f"svg_p{page}" in candidates else list(candidates)[0]
-        else:
-            key = list(candidates)[0]
-        path = Path(candidates[key])
+        path = Path(chosen_path)
         if not path.exists():
             raise HTTPException(404, "结果文件已丢失")
         return FileResponse(path, filename=path.name)
@@ -445,7 +483,11 @@ def create_app() -> FastAPI:
 
     @app.delete("/api/jobs/{job_id}")
     def delete_job(job_id: str) -> dict:
-        job = JOBS.pop(job_id, None)
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+            if job and job.state in ("queued", "running"):
+                raise HTTPException(409, "任务正在识别中，请等待完成后再删除")
+            JOBS.pop(job_id, None)
         if job:
             shutil.rmtree(job.dir, ignore_errors=True)
         return {"ok": True}

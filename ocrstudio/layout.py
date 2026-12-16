@@ -260,12 +260,8 @@ def page_text(boxes: list[TextBox], page_w: float, tables=None) -> str:
     if not tables:
         return "\n\n".join(build_paragraphs(boxes, page_w))
 
-    table_boxes = [b for b in boxes if any(_in_table(b, t) for t in tables)]
     keep = [b for b in boxes if not any(_in_table(b, t) for t in tables)]
 
     blocks = build_blocks(keep, page_w) + [(t.y0, table_text(t)) for t in tables]
     blocks.sort(key=lambda item: item[0])
-    text = "\n\n".join(t for _, t in blocks if t.strip())
-    if not keep and not table_boxes:
-        return text
-    return text
+    return "\n\n".join(t for _, t in blocks if t.strip())

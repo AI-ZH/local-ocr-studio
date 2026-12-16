@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "Local OCR Studio"
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 
 # 可选的识别模式
 MODE_PRINT = "print"        # 印刷体：票据、合同、书籍扫描
@@ -60,7 +60,12 @@ MODE_PARAMS: dict[str, dict[str, object]] = {
     },
 }
 
-MODEL_SIZES = ("tiny", "small", "medium")
+# 随 rapidocr pip 包自带的只有 small（det/rec/cls 三个 ONNX）——tiny / medium 需要运行时
+# 从 modelscope 下载，和"完全离线"的定位冲突，所以不提供。
+MODEL_SIZES = ("small",)
+
+# 离线可用的语言：检测模型是多语种的，识别模型 ch 一份权重覆盖中/英/日/繁体等
+LANGS = ("ch", "en", "japan", "chinese_cht")
 
 
 @dataclass
@@ -73,7 +78,6 @@ class Settings:
     dpi: int = 220                 # PDF 渲染分辨率
     upscale: float = 1.0           # 识别前放大倍数（手写小字可设 1.5）
     use_cls: bool = True           # 方向分类（0°/180°）
-    min_score: float = 0.30        # 低于该置信度的结果仍输出，但标记为“低置信”
     device: str = "cpu"            # cpu / cuda
     threads: int = 0               # 每个引擎的 intra_op 线程数；0 = 自动（cpu 核数 // 并发数）
     workers: int = 0               # 并发 worker 数（同时识别几页）；0 = 自动
@@ -98,7 +102,9 @@ class Settings:
         if self.mode not in MODES:
             raise ValueError(f"未知识别模式：{self.mode}")
         if self.model_size not in MODEL_SIZES:
-            raise ValueError(f"未知模型规格：{self.model_size}")
+            raise ValueError(f"未知模型规格：{self.model_size}（离线版仅提供：{' / '.join(MODEL_SIZES)}）")
+        if self.lang not in LANGS:
+            raise ValueError(f"不支持的语言：{self.lang}（离线版仅支持：{' / '.join(LANGS)}）")
         self.dpi = max(72, min(int(self.dpi), 600))
         self.upscale = max(0.5, min(float(self.upscale), 4.0))
         self.workers = max(0, min(int(self.workers or 0), 8))
@@ -139,6 +145,8 @@ class Settings:
             "workers": self.workers,
             "deskew": self.deskew,
             "trim_margins": self.trim_margins,
+            "guess_merges": self.guess_merges,
+            "stitch_tables": self.stitch_tables,
         }
 
 

@@ -175,6 +175,9 @@ Windows 用户可双击 `scripts/start.bat`，macOS / Linux 用 `./scripts/start
 
 - **模型随包分发**：`pip install rapidocr` 时，PP-OCRv6 的检测/识别/方向分类三个 ONNX 模型（约 31 MB）已经装进
   `site-packages/rapidocr/models/`，**运行阶段不下载任何东西**。
+- **只提供随包自带的 `small` 模型**：RapidOCR 的 `tiny` / `medium` 需要运行时从 modelscope 下载，v0.2.5 起
+  已从界面和命令行移除；语言也只保留同一份多语种权重覆盖的 `ch` / `en` / `japan` / `chinese_cht`。
+  要换自备 ONNX 模型，用 `--model-dir <目录>` 指向本地模型文件即可（同样不联网）。
 - **安装阶段需要一次联网**：pip 装依赖。离线机器可以先在有网机器上 `pip download -r requirements.txt -d wheelhouse`，
   再把 `wheelhouse` 和仓库一起拷过去 `pip install --no-index --find-links=wheelhouse -r requirements.txt`。
 - **没有任何云端调用**：代码里不存在 OCR API 客户端，也不做许可证联网校验。
@@ -283,14 +286,16 @@ export OCRSTUDIO_PDF_FONT="/System/Library/Fonts/Supplemental/Songti.ttc"
 
 程序会自动校验字体的数字/字母覆盖，不合格的字体不会用于文字层，最差情况退回 PDF 内置 CID 字体。
 
-**Q：PDF 很慢？** 降低 `--dpi`（150–200 足够小字），或把模型规格改成 `tiny`。DPI 每翻一倍，像素量是 4 倍。
+**Q：PDF 很慢？** 降低 `--dpi`（150–200 足够小字），或适当调大 `--workers`。DPI 每翻一倍，像素量是 4 倍。
+（模型只有随包内置的 `small` 一档——`tiny` / `medium` 要运行时从 modelscope 下载，和完全离线冲突，v0.2.5 起已移除。）
 
 **Q：PDF 里明明有字，为什么一行都识别不出来？**
 多半是"大页面小内容"：例如微信把一张聊天截图导出成 PDF 时，截图被放在 A4 纸的一角，整页渲染 1819×2573 像素里墨迹只有 280×99，检测模型按长边缩到 800 像素后字只剩几个像素高。
 v0.2.4 起默认开启「自动裁白边」（`Settings.trim_margins`）：墨迹包围盒面积不足整页 25% 时先裁到内容区域再识别，正常满版文档不受影响；想关闭用 `--no-trim` 或界面上的勾选框。
 
-**Q：能识别竖排/繁体吗？** 语言选项支持 `ch`（中英混排，默认）、`en`、`japan`、`korean`；
-繁体可改为 `chinese_cht`。竖排效果依赖模型，建议配合「强力」模式自测。
+**Q：能识别竖排/繁体吗？** 语言选项支持 `ch`（中英混排，默认）、`en`、`japan`、`chinese_cht`（繁体），
+全部走随包内置的多语种 PP-OCRv6 模型，离线可用。`korean` 需要另外下载韩文识别模型，离线版不提供。
+竖排效果依赖模型，建议配合「强力」模式自测。
 
 **Q：有 GPU 会更快吗？** 支持 `--device cuda`，需要自行安装 `onnxruntime-gpu`。CPU 场景收益不大，一页 A4 已在 10 秒内。
 

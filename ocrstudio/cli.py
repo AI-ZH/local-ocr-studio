@@ -7,7 +7,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from .config import MODE_LABELS, MODEL_SIZES, Settings, VERSION
+from .config import LANGS, MODE_LABELS, MODEL_SIZES, Settings, VERSION
 from .pipeline import IMAGE_SUFFIXES, PDF_SUFFIXES, process_file
 from .scheduler import auto_workers, shutdown_all
 
@@ -35,17 +35,46 @@ def _ensure_utf8_stdout() -> None:
             pass
 
 
-def _collect(targets: list[str]) -> list[Path]:
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _collect(targets: list[str], exclude: Path | None = None) -> list[Path]:
+    """收集待识别文件。`exclude` 是输出目录：递归目录时跳过它，避免把上次的输出当输入再识别。"""
     files: list[Path] = []
     for target in targets:
         p = Path(target).expanduser()
         if p.is_dir():
-            files.extend(sorted(f for f in p.rglob("*") if f.suffix.lower() in SUPPORTED))
+            for f in sorted(p.rglob("*")):
+                if not f.is_file() or f.suffix.lower() not in SUPPORTED:
+                    continue
+                if exclude is not None and _inside(f, exclude):
+                    continue
+                files.append(f)
         elif p.is_file():
             files.append(p)
         else:
             print(f"跳过：{target} 不存在", file=sys.stderr)
     return files
+
+
+def _output_dirs(files: list[Path]) -> dict[Path, str]:
+    """批量时每个文件一个输出子目录（按文件名主干）；主干重名的追加序号，避免互相覆盖。"""
+    counts: dict[str, int] = {}
+    for f in files:
+        counts[f.stem] = counts.get(f.stem, 0) + 1
+    used: dict[str, int] = {}
+    dirs: dict[Path, str] = {}
+    for f in files:
+        stem = f.stem
+        if counts[stem] > 1:
+            used[stem] = used.get(stem, 0) + 1
+            stem = f"{stem}_{used[stem]}"
+        dirs[f] = stem
+    return dirs
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,14 +87,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-m", "--mode", default="auto", choices=list(MODE_LABELS), help="识别模式")
     parser.add_argument("-d", "--dpi", type=int, default=220, help="PDF 渲染 DPI（默认 220）")
     parser.add_argument("--upscale", type=float, default=1.0, help="识别前放大倍数（手写小字可设 1.5）")
-    parser.add_argument("--model", default="small", choices=list(MODEL_SIZES), help="模型规格：tiny/small/medium")
-    parser.add_argument("--lang", default="ch", help="语言：ch / en / japan 等")
+    parser.add_argument(
+        "--model", default="small", choices=list(MODEL_SIZES),
+        help="模型规格（仅内置 small；tiny/medium 需联网下载，离线版不提供）",
+    )
+    parser.add_argument("--model-dir", default=None, help="自备 ONNX 模型目录（完全离线使用自己的模型）")
+    parser.add_argument("--lang", default="ch", choices=list(LANGS), help="语言：ch / en / japan / chinese_cht")
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda"], help="推理设备")
     parser.add_argument(
         "--workers",
         type=int,
         default=0,
-        help="并发数：同时识别几页（默认 0 = 自动，按 CPU 核数与可用内存决定，最多 4）",
+        help="并发数：同时识别几页（默认 0 = 自动，按 CPU 核数与可用内存决定，最多 4；手动上限 8）",
     )
     parser.add_argument(
         "-f",
@@ -112,7 +145,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 1
 
-    files = _collect(args.targets)
+    out_root = Path(args.output).expanduser().resolve()
+    files = _collect(args.targets, exclude=out_root)
     if not files:
         print("没有找到可识别的文件（支持 PDF 与常见图片格式）", file=sys.stderr)
         return 2
@@ -123,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         dpi=args.dpi,
         upscale=args.upscale,
         model_size=args.model,
+        model_dir=args.model_dir,
         lang=args.lang,
         device=args.device,
         workers=args.workers,
@@ -139,7 +174,6 @@ def main(argv: list[str] | None = None) -> int:
         trim_margins=not args.no_trim,
     )
 
-    out_root = Path(args.output).expanduser().resolve()
     out_root.mkdir(parents=True, exist_ok=True)
 
     total_boxes = 0
@@ -148,8 +182,10 @@ def main(argv: list[str] | None = None) -> int:
         # 多文件并行：每个文件一个线程，页任务再丢给共享引擎池（见 scheduler.py）
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
+        sub_names = _output_dirs(files)
+
         def _run(path: Path):
-            sub = out_root / path.stem
+            sub = out_root / sub_names[path]
             return process_file(path, settings, sub, progress=None)
 
         done = 0
@@ -173,8 +209,9 @@ def main(argv: list[str] | None = None) -> int:
                 for fmt, file_path in outputs.items():
                     print(f"      {fmt:>5}: {file_path}", flush=True)
     else:
+        sub_names = _output_dirs(files)
         for i, path in enumerate(files, 1):
-            sub = out_root / path.stem if len(files) > 1 else out_root
+            sub = out_root / sub_names[path] if len(files) > 1 else out_root
             print(f"[{i}/{len(files)}] {path.name} …", flush=True)
 
             def _progress(done: int, total: int, msg: str) -> None:
@@ -233,7 +270,8 @@ def run_watch(argv: list[str]) -> int:
     parser.add_argument("--dpi", type=int, default=220)
     parser.add_argument("--upscale", type=float, default=1.0)
     parser.add_argument("--model", default="small", choices=list(MODEL_SIZES))
-    parser.add_argument("--lang", default="ch")
+    parser.add_argument("--model-dir", default=None, help="自备 ONNX 模型目录")
+    parser.add_argument("--lang", default="ch", choices=list(LANGS))
     parser.add_argument("--copy", action="store_true", help="识别后把文字写回剪贴板，方便直接粘贴")
     parser.add_argument("--interval", type=float, default=1.0, help="轮询间隔秒数（默认 1）")
     parser.add_argument("-f", "--format", default="txt,json,svg,html,xlsx")
@@ -255,6 +293,7 @@ def run_watch(argv: list[str]) -> int:
         dpi=args.dpi,
         upscale=args.upscale,
         model_size=args.model,
+        model_dir=args.model_dir,
         lang=args.lang,
         workers=args.workers,
         export_pdf="pdf" in formats,

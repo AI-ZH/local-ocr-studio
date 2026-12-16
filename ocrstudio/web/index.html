@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Local OCR Studio · 离线文字识别</title>
-<link rel="stylesheet" href="/static/style.css?v=0.1.0">
+<link rel="stylesheet" href="/static/style.css?v=__VERSION__">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>📄</text></svg>">
 </head>
 <body>
@@ -49,9 +49,7 @@
         <label class="field">
           <span>模型规格</span>
           <select id="model">
-            <option value="tiny">tiny（最快）</option>
-            <option value="small" selected>small（均衡）</option>
-            <option value="medium">medium（更准，较慢）</option>
+            <option value="small" selected>small（内置，离线可用）</option>
           </select>
         </label>
       </div>
@@ -71,7 +69,7 @@
             <option value="ch" selected>中英混合</option>
             <option value="en">英文</option>
             <option value="japan">日文</option>
-            <option value="korean">韩文</option>
+            <option value="chinese_cht">繁体中文</option>
           </select>
         </label>
       </div>
@@ -178,7 +176,7 @@
   </section>
 </main>
 
-<input type="file" id="file-input" multiple accept=".pdf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.gif" hidden>
-<script src="/static/app.js?v=0.1.0"></script>
+<input type="file" id="file-input" multiple accept=".pdf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.gif,.jfif" hidden>
+<script src="/static/app.js?v=__VERSION__"></script>
 </body>
 </html>

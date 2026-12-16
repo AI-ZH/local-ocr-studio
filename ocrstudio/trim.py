@@ -18,9 +18,11 @@ from PIL import Image, ImageOps
 
 # 内容包围盒面积 ÷ 整页面积 低于该比例才裁
 MIN_AREA_RATIO = 0.25
-# 裁切后四周留白：短边的一定比例，且不少于 MIN_PAD 像素
-PAD_RATIO = 0.03
-MIN_PAD = 16
+# 裁切后四周留白：长边的一定比例，且不少于 MIN_PAD 像素。
+# 实测留白太窄（0.03 / 16px）会把单行截图裁得过于贴边，检测框把整行拆碎、丢词
+# （"COMMON STEM ONE" 只剩 "COMMON"）；0.08 / 24px 能完整认出，再大反而变差。
+PAD_RATIO = 0.08
+MIN_PAD = 24
 
 
 def otsu_threshold(gray: np.ndarray) -> int:

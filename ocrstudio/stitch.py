@@ -183,9 +183,7 @@ def stitch_pages(pages: list) -> list[StitchedTable]:
                 if head and _header_similar(head, body[0]):
                     body = body[1:]
                     drop_header = 1
-                before = len(current.rows)
                 current.rows.extend(_unique(body))
-                added = len(current.rows) - before
                 # 合并单元格跟着行号平移；落在被丢掉的分页标题行上的合并直接放弃
                 for (r0, c0, rowspan, colspan) in getattr(table, "merges", []) or []:
                     if r0 <= drop_header:
@@ -196,7 +194,6 @@ def stitch_pages(pages: list) -> list[StitchedTable]:
                 current.pages.append(page.index + 1)
                 current.parts += 1
                 merged = True
-                _ = added
 
             if not merged:
                 current = StitchedTable(

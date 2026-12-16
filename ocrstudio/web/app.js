@@ -29,6 +29,12 @@ function toast(msg, ms = 1800) {
   setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 250); }, ms);
 }
 
+function esc(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[ch]);
+}
+
 function humanSize(bytes) {
   if (bytes < 1024) return bytes + ' B';
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
@@ -77,8 +83,8 @@ function renderFiles() {
       : item.state === 'error' ? '失败'
       : item.state === 'running' ? '识别中…'
       : humanSize(item.size);
-    row.innerHTML = `<span class="name" title="${item.name}">${item.name}</span>
-      <span class="state ${item.state || ''}">${status}</span>`;
+    row.innerHTML = `<span class="name" title="${esc(item.name)}">${esc(item.name)}</span>
+      <span class="state ${item.state || ''}">${esc(status)}</span>`;
     const del = document.createElement('button');
     del.textContent = '×';
     del.title = '移除';
@@ -165,9 +171,9 @@ function renderProgress() {
     if (state.files[i]) state.files[i].state = f.state;
     const pct = f.total_pages ? Math.round((f.done_pages / f.total_pages) * 100) : (f.state === 'done' ? 100 : 0);
     const li = document.createElement('li');
-    li.innerHTML = `<div class="pmeta"><span>${f.name}</span><span>${f.state === 'done'
+    li.innerHTML = `<div class="pmeta"><span>${esc(f.name)}</span><span>${f.state === 'done'
       ? `${f.pages} 页 · ${f.boxes} 行 · ${f.elapse}s`
-      : f.message || '等待中'}</span></div>
+      : esc(f.message || '等待中')}</span></div>
       <div class="bar"><i style="width:${pct}%"></i></div>`;
     list.appendChild(li);
   });
@@ -218,6 +224,7 @@ async function openPage(pageIndex) {
   state.pageW = data.width;
   state.pageH = data.height;
   drawOverlay();
+  if (state.outputs.length && state.pages.length > 1) renderDownloads();  // 多页时 SVG 下载链接跟随当前页
 }
 
 function drawOverlay() {
@@ -256,14 +263,19 @@ function renderDownloads() {
     txt: ['TXT', '纯文本'],
     md: ['Markdown', '分段文本'],
     json: ['JSON', '含坐标与置信度'],
+    xlsx: ['Excel 表格', '识别到的表格，保留合并单元格'],
   };
+  const multiPage = state.pages.length > 1;
   box.innerHTML = '';
   state.outputs.forEach((fmt) => {
     const a = document.createElement('a');
     a.className = 'dl';
-    a.href = `/api/jobs/${state.jobId}/files/${state.current}/download/${fmt}`;
-    const [name, desc] = labels[fmt] || [fmt.toUpperCase(), ''];
-    a.innerHTML = `<b>${name}</b> <span class="fmt">${fmt}</span>`;
+    // 多页文档的 SVG 是逐页文件（ocr_p1.svg / ocr_p2.svg …），下载当前看到的那一页
+    const pageQuery = (fmt === 'svg' && multiPage) ? `?page=${state.page + 1}` : '';
+    a.href = `/api/jobs/${state.jobId}/files/${state.current}/download/${fmt}${pageQuery}`;
+    let [name, desc] = labels[fmt] || [fmt.toUpperCase(), ''];
+    if (fmt === 'svg' && multiPage) name = `SVG 图片（第 ${state.page + 1} 页）`;
+    a.innerHTML = `<b>${esc(name)}</b> <span class="fmt">${esc(fmt)}</span>`;
     a.title = desc;
     box.appendChild(a);
   });
@@ -438,6 +450,9 @@ function bind() {
   $$('[data-format]').forEach((el) => el.addEventListener('change', saveSettings));
 
   document.addEventListener('keydown', (e) => {
+    // 焦点在输入框/文本框里时，左右键留给光标移动，不翻页
+    const target = e.target;
+    if (target && (target.closest('input, textarea, select, [contenteditable="true"]'))) return;
     if (e.key === 'ArrowLeft' && state.pages.length) openPage(Math.max(0, state.page - 1));
     if (e.key === 'ArrowRight' && state.pages.length) openPage(Math.min(state.pages.length - 1, state.page + 1));
   });

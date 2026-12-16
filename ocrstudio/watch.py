@@ -151,14 +151,19 @@ class ClipboardWatcher:
 class FolderWatcher:
     path: Path
     recursive: bool = False
-    _seen: set[str] = field(default_factory=set)
+    settle: float = 0.35        # 新文件需要 size/mtime 保持不变至少这么久，才算写完
+    _seen: dict[str, tuple[int, int]] = field(default_factory=dict)      # 路径 -> (mtime_ns, size)
+    _pending: dict[str, tuple[int, int, float]] = field(default_factory=dict)  # 路径 -> 签名 + 首次发现的时刻
 
     def __post_init__(self) -> None:
         self.path = Path(self.path).expanduser()
         if self.path.exists():
-            # 启动时已存在的文件不处理，只看新文件
+            # 启动时已存在的文件不处理，只看之后新增或内容有变化的文件
             for f in self._iter():
-                self._seen.add(str(f))
+                try:
+                    self._seen[str(f)] = self._signature(f)
+                except OSError:
+                    continue
 
     def _iter(self) -> Iterator[Path]:
         pattern = "**/*" if self.recursive else "*"
@@ -166,14 +171,47 @@ class FolderWatcher:
             if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES:
                 yield f
 
+    @staticmethod
+    def _signature(f: Path) -> tuple[int, int]:
+        st = f.stat()
+        return st.st_mtime_ns, st.st_size
+
     def poll(self) -> Path | None:
+        """返回一个"已经写完的新文件"；没有就返回 None。
+
+        两处防呆：
+        * 截图工具可能分几次把字节写进磁盘，文件刚出现时就读会读到半张图——
+          要求 size 和 mtime 在两次轮询之间保持不变才放行；
+        * 有些工具每次都覆盖同一个文件名（screenshot.png），以前按路径记 _seen 会
+          永远认为"见过"——现在按 (mtime, size) 签名比较，内容变了就是新文件。
+        """
+        now = time.time()
+        ready: list[Path] = []
         for f in sorted(self._iter(), key=lambda p: p.stat().st_mtime):
             key = str(f)
-            if key in self._seen:
+            try:
+                sig = self._signature(f)
+            except OSError:
                 continue
-            self._seen.add(key)
-            return f
-        return None
+            if self._seen.get(key) == sig:
+                self._pending.pop(key, None)
+                continue
+            prev = self._pending.get(key)
+            if prev is None or (prev[0], prev[1]) != sig:
+                self._pending[key] = (sig[0], sig[1], now)
+                continue
+            if now - prev[2] < self.settle:
+                continue
+            self._pending.pop(key, None)
+            self._seen[key] = sig
+            ready.append(f)
+
+        # 清掉已经不存在的文件记录，长驻进程下 _seen 不会无限增长
+        if len(self._seen) > 256:
+            alive = {str(f) for f in self._iter()}
+            self._seen = {k: v for k, v in self._seen.items() if k in alive}
+            self._pending = {k: v for k, v in self._pending.items() if k in alive}
+        return ready[0] if ready else None
 
 
 # ---------------------------------------------------------------------- #
